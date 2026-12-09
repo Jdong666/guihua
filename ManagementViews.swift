@@ -10,6 +10,7 @@ private enum ManagementDate: String, CaseIterable, Identifiable {
 }
 
 struct PlanManagement: View {
+    @ObservedObject private var appearance = AppearanceStore.shared
     @ObservedObject var store: PlanStore
     @Binding var dirty: Bool
     @State private var level: PlanLevel?
@@ -41,10 +42,10 @@ struct PlanManagement: View {
             guard status == .all || (status == .done ? p.completed : !p.completed) else {return false}
             switch dateFilter {
             case .all: return true
-            case .today: return p.due.map {Calendar.current.isDateInToday($0)} == true
-            case .week: return p.due.map {due in PlanDates.week(Date()).contains {PlanDates.calendar.isDate($0,inSameDayAs:due)}} == true
+            case .today: return p.occurs(on:Date())
+            case .week: return PlanDates.week(Date()).contains {p.occurs(on:$0)}
             case .overdue: return p.overdue
-            case .undated: return p.due == nil
+            case .undated: return !p.hasCalendarDate
             }
         }
     }
@@ -225,7 +226,7 @@ struct PlanManagement: View {
                     }
                     HStack(spacing:6) {
                         Text(p.level.title).foregroundStyle(p.level.color)
-                        if let date = p.due {Text(date.formatted(.dateTime.month().day()) + (p.startMinute == nil ? "" : " · " + p.timeLabel)).foregroundStyle(p.overdue ? .orange : Palette.secondary)}
+                        if let schedule = p.scheduleLabel {Text(schedule).foregroundStyle(p.overdue ? .orange : Palette.secondary)}
                         else {Text("未排期").foregroundStyle(Palette.secondary)}
                     }.font(.system(size:9))
                     if !p.notes.isEmpty {Text(p.notes).font(.system(size:10)).foregroundStyle(Palette.secondary).lineLimit(1)}
@@ -274,7 +275,7 @@ struct PlanManagement: View {
                     Button("还原") {reload()}.disabled(!hasChanges)
                     Spacer()
                     Button("保存修改") {_ = saveDraft()}.keyboardShortcut("s",modifiers:.command).buttonStyle(.borderedProminent).tint(Palette.accent)
-                        .disabled(!hasChanges || conflict || selected.title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || !selected.hasValidTime)
+                        .disabled(!hasChanges || conflict || selected.title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || !selected.hasValidSchedule)
                 }.controlSize(.regular).padding(14)
             }.background(Palette.card)
         } else {
@@ -362,19 +363,7 @@ private struct PlanDetailForm: View {
                 }
             Toggle("重点计划",isOn:$plan.important).toggleStyle(.checkbox)
             Divider()
-            HStack {
-                fieldLabel("日期")
-                Spacer()
-                Button {plan.due = Calendar.current.startOfDay(for:Date())} label:{Text("今天").frame(minWidth:34,minHeight:30).contentShape(Rectangle())}
-                Button {plan.due = Calendar.current.startOfDay(for:PlanDates.adding(1,to:Date()))} label:{Text("明天").frame(minWidth:34,minHeight:30).contentShape(Rectangle())}
-                Button {plan.due = nil; plan.startMinute = nil; plan.endMinute = nil} label:{Text("清除").frame(minWidth:34,minHeight:30).contentShape(Rectangle())}.disabled(plan.due == nil)
-            }.font(.system(size:10)).buttonStyle(.plain).foregroundStyle(Palette.accent)
-            if plan.due != nil {DatePicker("计划日期",selection:dateBinding,displayedComponents:.date).datePickerStyle(.field)}
-            else {Text("未排期 · 不会显示在周历和月历中").font(.system(size:10)).foregroundStyle(Palette.secondary)}
-            Picker("时间安排",selection:timing) {Text("全天").tag(0); Text("开始时间").tag(1); Text("时间段").tag(2)}
-            if plan.startMinute != nil {DatePicker("开始",selection:timeBinding(end:false),displayedComponents:.hourAndMinute).datePickerStyle(.field)}
-            if plan.endMinute != nil {DatePicker("结束",selection:timeBinding(end:true),displayedComponents:.hourAndMinute).datePickerStyle(.field)}
-            if !plan.hasValidTime {Text("结束时间须晚于开始时间，且在同一天。").font(.system(size:10)).foregroundStyle(.red)}
+            PlanScheduleForm(plan:$plan)
             Divider()
             let parents = store.plans.filter {$0.id != plan.id && $0.level.rank < plan.level.rank && (!$0.completed || $0.id == plan.parentID)}
             if !parents.isEmpty {

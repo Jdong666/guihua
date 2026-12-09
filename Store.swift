@@ -70,6 +70,7 @@ final class PlanStore: ObservableObject {
     private func fail(_ err: Error) { error = err.localizedDescription }
     private func validate(_ plan: Plan, among candidates: [Plan]? = nil) throws {
         guard !plan.title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { throw issue("请先写下计划内容。") }
+        if let message = plan.activeInterval?.validationMessage {throw issue(message)}
         if let start = plan.startMinute {
             guard plan.due != nil, (0..<1440).contains(start) else { throw issue("请为时间选择有效的计划日期。") }
         }
@@ -86,6 +87,7 @@ final class PlanStore: ObservableObject {
     func save(_ plan: Plan) -> Bool {
         guard !busy else { return false }
         var updated = plan; updated.title = plan.title.trimmingCharacters(in:.whitespacesAndNewlines)
+        updated.normalizeSchedule()
         do {
             try validate(updated)
             if connected { try writeRemote(&updated) }
@@ -135,13 +137,13 @@ final class PlanStore: ObservableObject {
                 case .complete(let done): result[i].completed = done; result[i].completedAt = done ? (result[i].completedAt ?? Date()) : nil
                 case .important(let important): result[i].important = important
                 case .reschedule(let date):
-                    result[i].due = date.map {Calendar.current.startOfDay(for:$0)}
-                    if date == nil {result[i].startMinute = nil; result[i].endMinute = nil}
+                    result[i].reschedule(to:date)
                 case .move(let level): result[i].level = level
                 case .delete: break
                 }
             }
         }
+        for i in result.indices where ids.contains(result[i].id) {result[i].normalizeSchedule()}
         let levels = Dictionary(uniqueKeysWithValues:result.map {($0.id,$0.level)})
         for i in result.indices {
             if let parent = result[i].parentID, levels[parent].map({$0.rank < result[i].level.rank}) != true {result[i].parentID = nil}
@@ -204,7 +206,7 @@ final class PlanStore: ObservableObject {
         }.sorted {
             if $0.completed != $1.completed { return !$0.completed }
             if $0.important != $1.important { return $0.important }
-            if $0.due != $1.due { return ($0.due ?? .distantFuture) < ($1.due ?? .distantFuture) }
+            if $0.due != $1.due { return ($0.due ?? $0.activeInterval?.start.calendarDate ?? .distantFuture) < ($1.due ?? $1.activeInterval?.start.calendarDate ?? .distantFuture) }
             return $0.order < $1.order
         }
     }

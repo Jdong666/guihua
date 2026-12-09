@@ -16,6 +16,7 @@ enum PlanLevel: String, CaseIterable, Codable, Identifiable {
     var color: Color {
         switch self { case .long: return Color(red:0.42, green:0.48, blue:0.64); case .short: return Color(red:0.49, green:0.55, blue:0.43); case .month: return Color(red:0.69, green:0.51, blue:0.35); case .day: return Color(red:0.33, green:0.54, blue:0.49) }
     }
+    var supportsInterval: Bool { self == .long || self == .short }
     var listTitle: String { "规划 · \(title)" }
     var legacyListTitle: String { "留白 · \(title)" }
     var rank: Int { Self.allCases.firstIndex(of:self)! }
@@ -26,6 +27,33 @@ enum PlanLevel: String, CaseIterable, Codable, Identifiable {
         case .month: return cal.date(byAdding:.day,value:-1,to:cal.dateInterval(of:.month,for:now)!.end)
         default: return nil
         }
+    }
+}
+
+struct PlanEndpoint: Codable, Equatable {
+    enum Input: String, Codable { case date, text }
+    var input: Input = .date
+    var date = Calendar.current.startOfDay(for:Date())
+    var text = ""
+    var calendarDate: Date? { input == .date ? PlanDates.calendar.startOfDay(for:date) : nil }
+    var label: String { input == .date ? date.formatted(.dateTime.year().month().day().locale(Locale(identifier:"zh_CN"))) : text.trimmingCharacters(in:.whitespacesAndNewlines) }
+}
+
+struct PlanInterval: Codable, Equatable {
+    var start = PlanEndpoint()
+    var end = PlanEndpoint()
+    var validationMessage: String? {
+        if start.input == .text && start.label.isEmpty { return "请填写开始条件，或改用日期。" }
+        if end.input == .text && end.label.isEmpty { return "请填写结束条件，或改用日期。" }
+        if let a = start.calendarDate, let b = end.calendarDate, a > b { return "结束日期不能早于开始日期。" }
+        return nil
+    }
+    var label: String { start.label + " → " + end.label }
+    var calendarDates: [Date] { [start.calendarDate,end.calendarDate].compactMap {$0} }
+    func occurs(on date: Date) -> Bool {
+        let day = PlanDates.calendar.startOfDay(for:date)
+        if let a = start.calendarDate, let b = end.calendarDate { return a <= day && day <= b }
+        return calendarDates.contains(day)
     }
 }
 
@@ -44,6 +72,36 @@ struct Plan: Identifiable, Codable, Equatable {
     var order = Date().timeIntervalSince1970
     var parentID: String?
     var reminderID: String?
+    var interval: PlanInterval?
+
+    var activeInterval: PlanInterval? { level.supportsInterval ? interval : nil }
+    var hasCalendarDate: Bool { activeInterval.map { !$0.calendarDates.isEmpty } ?? (due != nil) }
+    var scheduleLabel: String? {
+        if let interval = activeInterval { return interval.label }
+        return due.map { $0.formatted(.dateTime.month().day()) + (startMinute == nil ? "" : " · " + timeLabel) }
+    }
+    var calendarTimeLabel: String { activeInterval != nil ? "周期计划" : timeLabel }
+    var hasValidSchedule: Bool { hasValidTime && (activeInterval?.validationMessage == nil) }
+    func occurs(on date: Date) -> Bool {
+        if let interval = activeInterval { return interval.occurs(on:date) }
+        return due.map { PlanDates.calendar.isDate($0,inSameDayAs:date) } == true
+    }
+    mutating func normalizeSchedule() {
+        if let interval = activeInterval {
+            due = interval.end.calendarDate ?? interval.start.calendarDate
+            startMinute = nil; endMinute = nil
+        } else { interval = nil }
+    }
+    mutating func reschedule(to date: Date?) {
+        guard let date else {due = nil; interval = nil; startMinute = nil; endMinute = nil; return}
+        let day = PlanDates.calendar.startOfDay(for:date)
+        if var interval = activeInterval, let reference = interval.end.calendarDate ?? interval.start.calendarDate {
+            let delta = PlanDates.calendar.dateComponents([.day],from:reference,to:day).day ?? 0
+            if interval.start.input == .date {interval.start.date = PlanDates.adding(delta,to:interval.start.date)}
+            if interval.end.input == .date {interval.end.date = PlanDates.adding(delta,to:interval.end.date)}
+            self.interval = interval; normalizeSchedule()
+        } else {interval = nil; due = day}
+    }
 
     var hasValidTime: Bool {
         if let startMinute {
@@ -60,21 +118,32 @@ struct Plan: Identifiable, Codable, Equatable {
         return clock(startMinute) + (endMinute.map { "–" + clock($0) } ?? "")
     }
     var reminderDueComponents: DateComponents? {
-        guard let due else { return nil }
+        let reminderDate = activeInterval?.end.calendarDate ?? (activeInterval == nil ? due : nil)
+        guard let due = reminderDate else { return nil }
         var parts = Calendar.current.dateComponents([.year,.month,.day],from:due)
         if let startMinute { parts.hour = startMinute / 60; parts.minute = startMinute % 60; parts.timeZone = .current }
         return parts
     }
     mutating func applyReminderDate(_ parts: DateComponents?) {
+        // EventKit has one due date. The richer interval remains authoritative locally.
+        if activeInterval != nil {normalizeSchedule(); return}
         let date = parts.flatMap { ($0.calendar ?? Calendar.current).date(from:$0) }
         let minute = parts?.hour.map { $0 * 60 + (parts?.minute ?? 0) }
         if minute != startMinute { endMinute = nil }
         due = date.map { Calendar.current.startOfDay(for:$0) }; startMinute = date == nil ? nil : minute
     }
-    var overdue: Bool { !completed && due.map { Calendar.current.startOfDay(for:$0) < Calendar.current.startOfDay(for:Date()) } == true }
+    var overdue: Bool {
+        let deadline: Date?
+        if let interval = activeInterval {deadline = interval.end.calendarDate} else {deadline = due}
+        return !completed && deadline.map { PlanDates.calendar.startOfDay(for:$0) < PlanDates.calendar.startOfDay(for:Date()) } == true
+    }
     func isToday(on date: Date = Date()) -> Bool {
         let cal = Calendar.current
         if completed { return completedAt.map { cal.isDate($0,inSameDayAs:date) } ?? false }
+        if let interval = activeInterval {
+            if interval.occurs(on:date) {return true}
+            return interval.end.calendarDate.map {$0 < cal.startOfDay(for:date)} == true
+        }
         if let due { return cal.startOfDay(for:due) <= cal.startOfDay(for:date) }
         return level == .day
     }
@@ -87,15 +156,6 @@ struct Archive: Codable {
     var calendars: [String:String] = [:]
     var pending: [String]? = nil
     var deleted: [String]? = nil
-}
-
-enum Palette {
-    static let background = Color(red:0.967,green:0.961,blue:0.943)
-    static let card = Color(red:0.993,green:0.989,blue:0.978)
-    static let ink = Color(red:0.22,green:0.25,blue:0.24)
-    static let secondary = Color(red:0.51,green:0.54,blue:0.50)
-    static let accent = Color(red:0.30,green:0.45,blue:0.39)
-    static let line = Color(red:0.88,green:0.89,blue:0.85)
 }
 
 // Calendar arithmetic uses local civil days, including daylight-saving transitions.
@@ -120,7 +180,7 @@ enum PlanDates {
     }
     static func items(_ plans: [Plan], on date: Date, query: String = "", completed: Bool = false) -> [Plan] {
         plans.filter { p in
-            p.due.map { calendar.isDate($0,inSameDayAs:date) } == true && (completed || !p.completed) &&
+            p.occurs(on:date) && (completed || !p.completed) &&
             (query.isEmpty || (p.title + " " + p.notes).localizedCaseInsensitiveContains(query))
         }.sorted {
             if $0.startMinute != $1.startMinute { return ($0.startMinute ?? -1) < ($1.startMinute ?? -1) }

@@ -1,4 +1,6 @@
 import AppKit
+import Combine
+
 import SwiftUI
 
 enum DesktopChartKind: String, CaseIterable, Identifiable {
@@ -20,9 +22,13 @@ final class DesktopChartManager: NSObject, NSWindowDelegate {
     private(set) var windows: [DesktopChartKind:PlanPanel] = [:]
     private var observer: NSObjectProtocol?
     private var positioned = Set<DesktopChartKind>()
+    private var appearanceCancellable: AnyCancellable?
     init(store: PlanStore,preview: Bool) {
         self.store = store; self.preview = preview
         super.init()
+        appearanceCancellable = AppearanceStore.shared.objectWillChange.sink { [weak self] _ in
+            DispatchQueue.main.async { self?.windows.values.forEach {$0.backgroundColor = NSColor(Palette.background)} }
+        }
         observer = NotificationCenter.default.addObserver(forName:.liubaiDesktopChart,object:nil,queue:.main) {[weak self] note in
             MainActor.assumeIsolated {
                 if let value = note.object as? String, let kind = DesktopChartKind(rawValue:value) {self?.show(kind)}
@@ -91,6 +97,7 @@ final class DesktopChartManager: NSObject, NSWindowDelegate {
 }
 
 struct DesktopChartView: View {
+    @ObservedObject private var appearance = AppearanceStore.shared
     @ObservedObject var store: PlanStore
     let kind: DesktopChartKind
     let close: () -> Void
@@ -127,7 +134,7 @@ struct DesktopChartView: View {
                 Spacer(minLength:0)
                 if store.canUndo {Button("撤销") {store.undo()}.buttonStyle(.borderless).foregroundStyle(Palette.accent)}
             }.padding(.horizontal,16).padding(.vertical,10)
-        }.background(Palette.background).foregroundStyle(Palette.ink)
+        }.background(Palette.background).foregroundStyle(Palette.ink).preferredColorScheme(appearance.colorScheme)
             .sheet(item:$route) {value in PlanEditor(store:store,original:value.plan,initialLevel:value.level,initialDate:value.date)}
             .onReceive(store.objectWillChange) {_ in if followToday {day = Calendar.current.startOfDay(for:Date())}}
     }
@@ -157,7 +164,7 @@ struct DesktopChartView: View {
                         .buttonStyle(.plain).accessibilityLabel((plan.completed ? "重新打开：" : "完成：") + plan.title)
                     Button {route = SheetRoute(plan:plan,level:plan.level)} label:{
                         VStack(alignment:.leading,spacing:7) {
-                            HStack {Text(plan.timeLabel).foregroundStyle(plan.level.color); Spacer(); Text(plan.level.title).foregroundStyle(Palette.secondary)}.font(.system(size:10))
+                            HStack {Text(plan.calendarTimeLabel).foregroundStyle(plan.level.color); Spacer(); Text(plan.level.title).foregroundStyle(Palette.secondary)}.font(.system(size:10))
                             Text(plan.title).font(.system(size:13,weight:.medium)).strikethrough(plan.completed).multilineTextAlignment(.leading)
                             if !plan.notes.isEmpty {Text(plan.notes).font(.system(size:11)).foregroundStyle(Palette.secondary).lineLimit(3)}
                         }.padding(.vertical,10).frame(maxWidth:.infinity,minHeight:50,alignment:.leading).contentShape(Rectangle())

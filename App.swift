@@ -1,4 +1,6 @@
 import AppKit
+import Combine
+
 import SwiftUI
 
 final class PlanPanel: NSPanel {
@@ -23,6 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     var hasUnsavedDraft = false
     var clock: Timer?
     var observers: [NSObjectProtocol] = []
+    var appearanceCancellables = Set<AnyCancellable>()
     func applicationDidFinishLaunching(_ notification: Notification) { initializeUI() }
     func initializeUI() {
         guard panel == nil else { return }
@@ -45,6 +48,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         panel.standardWindowButton(.zoomButton)?.isHidden = true
         snap()
         panel.contentView = ResponsiveHostingView(rootView:MainView(store:store,preview:isPreview).environment(\.locale,Locale(identifier:"zh_CN")))
+        if isPreview, let feature = Bundle.main.object(forInfoDictionaryKey:"LiubaiFeaturePreview") as? String {
+            if feature == "interval" {
+                let sample = Plan(title:"完成第一阶段的学习计划",level:.short,notes:"每周复盘，完成后整理一页学习笔记。",interval:PlanInterval(start:PlanEndpoint(),end:PlanEndpoint(input:.text,text:"第一阶段完成前")))
+                panel.contentView = ResponsiveHostingView(rootView:PlanEditor(store:store,original:sample,initialLevel:.short).environment(\.locale,Locale(identifier:"zh_CN")))
+                panel.setContentSize(NSSize(width:430,height:620))
+            } else if feature == "appearance" {
+                panel.contentView = ResponsiveHostingView(rootView:AppearanceSettingsView().environment(\.locale,Locale(identifier:"zh_CN")))
+                panel.setContentSize(NSSize(width:470,height:430))
+            }
+        }
         if !isPreview, let frame = UserDefaults.standard.string(forKey:"WindowFrame") {
             let saved = NSRectFromString(frame)
             if saved.width <= 600, NSScreen.screens.contains(where:{$0.visibleFrame.intersects(saved)}) {panel.setFrame(saved,display:false)}
@@ -195,6 +208,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         func check(_ value: @autoclosure () -> Bool,_ text: String) throws {if !value() {throw NSError(domain:"Tests",code:1,userInfo:[NSLocalizedDescriptionKey:text])}}
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("LiubaiTests-\(UUID().uuidString)")
         defer {try? FileManager.default.removeItem(at:directory)}
+        let cal = PlanDates.calendar
+        func date(_ year: Int,_ month: Int,_ day: Int) -> Date {cal.date(from:DateComponents(year:year,month:month,day:day))!}
         let store = PlanStore(directory:directory,startSync:false)
         var goal = Plan(title:"年度目标",level:.long)
         try check(store.save(goal),"create goal")
@@ -223,6 +238,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         try check(!future.isToday(),"future daily excluded")
         let noDate = Plan(title:"anytime",level:.long)
         try check(!noDate.isToday(),"undated long excluded")
+        let spanStart = date(2026,12,8), spanEnd = date(2026,12,12)
+        var ranged = Plan(title:"阶段计划",level:.short)
+        ranged.interval = PlanInterval(start:PlanEndpoint(date:spanStart),end:PlanEndpoint(date:spanEnd))
+        ranged.normalizeSchedule()
+        try check(ranged.hasValidSchedule && ranged.occurs(on:date(2026,12,10)) && !ranged.occurs(on:date(2026,12,13)),"inclusive date interval calendar")
+        var mixed = ranged; mixed.interval?.end.input = .text; mixed.interval?.end.text = "第一阶段完成"
+        try check(mixed.occurs(on:spanStart) && !mixed.occurs(on:date(2026,12,10)),"mixed interval only marks known milestone")
+        var textOnly = Plan(title:"文字区间",level:.long,interval:PlanInterval(start:PlanEndpoint(input:.text,text:"项目启动后"),end:PlanEndpoint(input:.text,text:"验收前")))
+        textOnly.normalizeSchedule()
+        try check(textOnly.due == nil && !textOnly.hasCalendarDate && textOnly.hasValidSchedule,"text-only interval has no fabricated calendar date")
+        var reversed = ranged; reversed.interval?.start.date = spanEnd; reversed.interval?.end.date = spanStart
+        try check(!reversed.hasValidSchedule,"reverse interval validation")
+        let intervalData = try JSONEncoder().encode(mixed)
+        let decodedInterval = try JSONDecoder().decode(Plan.self,from:intervalData)
+        try check(decodedInterval == mixed,"mixed interval persistence roundtrip")
+        let oldPlanJSON = Data("{\"id\":\"legacy\",\"title\":\"old\",\"level\":\"day\",\"notes\":\"\",\"important\":false,\"completed\":false,\"created\":0,\"order\":0}".utf8)
+        let noIntervalLegacy = try JSONDecoder().decode(Plan.self,from:oldPlanJSON)
+        try check(noIntervalLegacy.interval == nil,"legacy plan decodes without interval")
         let yesterday = Calendar.current.date(byAdding:.day,value:-1,to:Date())!
         var old = Plan(title:"old completed daily",level:.day); old.completed = true; old.completedAt = yesterday
         try check(!old.isToday(),"old completions excluded")
@@ -245,8 +278,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         try check(copies.count == 1,"corrupt original preserved")
         let preservedData = try Data(contentsOf:copies[0])
         try check(String(data:preservedData,encoding:.utf8) == "broken-original","corrupt file preserved exactly")
-        let cal = PlanDates.calendar
-        func date(_ year: Int,_ month: Int,_ day: Int) -> Date {cal.date(from:DateComponents(year:year,month:month,day:day))!}
         let week = PlanDates.week(date(2027,1,1))
         try check(week.count == 7 && week[0] == date(2026,12,28) && week[6] == date(2027,1,3),"Monday week across year boundary")
         try check(PlanDates.week(date(2027,1,3)) == week,"Sunday stays in previous Monday week")
@@ -336,6 +367,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         try check(batchStore.applyBatch(ids:[batchA.id],action:.delete),"quick single delete")
         try check(batchStore.plans.count == beforeBatch.count-1 && batchStore.plans.contains(where:{$0.id == batchB.id}),"quick delete preserves other plans")
         batchStore.undo(); try check(batchStore.plans == beforeBatch,"quick delete undo restores all fields and relations")
+        let intervalStore = PlanStore(directory:directory.appendingPathComponent("interval"),startSync:false)
+        try check(intervalStore.save(ranged),"save range")
+        try check(intervalStore.applyBatch(ids:[ranged.id],action:.reschedule(date(2026,12,20))),"batch shifts range")
+        try check(intervalStore.plans[0].interval?.start.calendarDate == date(2026,12,16) && intervalStore.plans[0].due == date(2026,12,20),"batch preserves duration")
+        intervalStore.undo(); try check(intervalStore.plans[0].interval == ranged.interval,"undo range shift")
+        try check(!intervalStore.save(reversed),"invalid range not persisted")
+        var reminderRange = ranged; reminderRange.applyReminderDate(nil)
+        try check(reminderRange.interval == ranged.interval && reminderRange.due == spanEnd,"reminder refresh preserves richer local interval")
+        let isolatedName = "Guihua-AppearanceTests-" + UUID().uuidString
+        let isolatedDefaults = UserDefaults(suiteName:isolatedName)!
+        defer {isolatedDefaults.removePersistentDomain(forName:isolatedName)}
+        let settings = AppearanceStore(defaults:isolatedDefaults)
+        settings.apply(AppearancePreset.all[2])
+        let reloadedSettings = AppearanceStore(defaults:isolatedDefaults)
+        try check(reloadedSettings.backgroundHex == "F0F4F8" && reloadedSettings.accentHex == "4B6D91","appearance settings persist independently")
+        reloadedSettings.reset(); try check(reloadedSettings.backgroundHex == "F7F5F0","appearance reset")
+        print("Validated interval inclusivity, mixed/text dates, legacy decoding, interval persistence, reverse rejection, batch duration, reminder retention and appearance persistence/reset.")
         print("Validated desktop frame recovery/minimum size, independent chart settings and quick-delete undo.")
         print("Validated batch reschedule/time preservation, completion, priority, classification/parent links, atomic stale-selection rejection, deletion, duplication, single-step undo and persistence.")
         print("Validated Monday-first week/month grids, year boundary, leap day, exact dates, ordering, search, time persistence, legacy decoding and reminder component mapping.")

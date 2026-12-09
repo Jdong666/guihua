@@ -19,6 +19,7 @@ enum PlannerScope: String, CaseIterable, Identifiable {
 private struct CalendarDay: Identifiable { var date: Date; var id: Date {date} }
 
 struct PlannerCalendar: View {
+    @ObservedObject private var appearance = AppearanceStore.shared
     @ObservedObject var store: PlanStore
     let scope: PlannerScope
     let query: String
@@ -57,7 +58,7 @@ struct PlannerCalendar: View {
                 Spacer()
                 Toggle("显示已完成",isOn:$showCompleted).toggleStyle(.checkbox)
             }.font(.system(size:10)).foregroundStyle(Palette.secondary)
-            let undated = store.plans.filter {!$0.completed && $0.due == nil}.count
+            let undated = store.plans.filter {!$0.completed && !$0.hasCalendarDate}.count
             Text("按计划日期排列 · 全天事项在前，具体时间在后" + (undated > 0 ? " · 另有 \(undated) 项未设日期，可在「全部计划」中安排。" : " · 点击日期添加，点击事项编辑。"))
                 .font(.system(size:10)).foregroundStyle(Palette.secondary).lineSpacing(4)
         }
@@ -70,7 +71,7 @@ struct PlannerCalendar: View {
         HStack(spacing:12) {
             Text(periodTitle).font(.system(size:17,weight:.medium,design:.serif))
             Spacer()
-            Text("\(days.filter {scope == .week || cal.isDate($0,equalTo:anchor,toGranularity:.month)}.reduce(0) {$0 + items($1).count}) 项" + (query.isEmpty ? "计划" : "匹配"))
+            Text("\(Set(days.filter {scope == .week || cal.isDate($0,equalTo:anchor,toGranularity:.month)}.flatMap {items($0).map(\.id)}).count) 项" + (query.isEmpty ? "计划" : "匹配"))
                 .font(.system(size:10)).foregroundStyle(Palette.secondary)
             Button {shift(-1)} label:{Image(systemName:"chevron.left").frame(width:32,height:32).contentShape(Rectangle())}
                 .help(scope == .week ? "上一周" : "上个月").accessibilityLabel(scope == .week ? "上一周" : "上个月")
@@ -176,7 +177,7 @@ struct PlannerCalendar: View {
                     } else {
                         VStack(alignment:.leading,spacing:4) {
                             HStack(spacing:3) {
-                                Text(plan.timeLabel).font(.system(size:10,weight:.medium,design:.rounded)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+                                Text(plan.calendarTimeLabel).font(.system(size:10,weight:.medium,design:.rounded)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
                                 if plan.important {Image(systemName:"star.fill").font(.system(size:7))}
                             }.foregroundStyle(plan.level.color)
                             Text(plan.title).font(.system(size:11)).foregroundStyle(plan.completed ? Palette.secondary : Palette.ink)
@@ -185,7 +186,7 @@ struct PlannerCalendar: View {
                         }
                     }
                 }.padding(.vertical,compact ? 2 : 4).frame(maxWidth:.infinity,minHeight:compact ? 26 : 30,alignment:.leading).contentShape(Rectangle())
-            }.buttonStyle(.plain).help(plan.timeLabel + " · " + plan.title + (plan.notes.isEmpty ? "" : "\n" + plan.notes))
+            }.buttonStyle(.plain).help(plan.calendarTimeLabel + " · " + plan.title + (plan.notes.isEmpty ? "" : "\n" + plan.notes))
         }.padding(compact ? 0 : 7).padding(.vertical,compact ? 1 : 0)
             .background(compact ? .clear : plan.level.color.opacity(0.045),in:RoundedRectangle(cornerRadius:7))
             .opacity(plan.completed ? 0.65 : 1)

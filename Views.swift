@@ -5,12 +5,14 @@ struct SheetRoute: Identifiable {
     let id = UUID()
     var plan: Plan?
     var level: PlanLevel = .day
+    var appearance = false
     var widget = false
     var date: Date?
 }
 
 struct MainView: View {
     @ObservedObject var store: PlanStore
+    @ObservedObject private var appearance = AppearanceStore.shared
     @State private var scope: PlannerScope = (ProcessInfo.processInfo.arguments.contains("--management-preview") || Bundle.main.object(forInfoDictionaryKey:"LiubaiManagementPreview") as? Bool == true) ? .manage : .overview
     @State private var managementDirty = false
     @State private var pendingScope: PlannerScope?
@@ -64,8 +66,10 @@ struct MainView: View {
         .background(Palette.background)
         .foregroundStyle(Palette.ink)
         .font(.system(size:12))
+        .preferredColorScheme(appearance.colorScheme)
         .sheet(item:$route) { value in
-            if value.widget { WidgetHelp(store:store) }
+            if value.appearance { AppearanceSettingsView() }
+            else if value.widget { WidgetHelp(store:store) }
             else { PlanEditor(store:store,original:value.plan,initialLevel:value.level,initialDate:value.date) }
         }
         .alert("暂时无法完成",isPresented:Binding(get:{store.error != nil},set:{if !$0 {store.error = nil}})) { Button("知道了") { store.error = nil } } message:{Text(store.error ?? "")}
@@ -110,6 +114,7 @@ struct MainView: View {
                 Divider()
                 Button(desktop ? "退出桌面模式" : "贴在桌面（显示在其他窗口后方）") { desktop.toggle(); pin = false; NotificationCenter.default.post(name:.liubaiWindowMode,object:desktop ? "desktop" : "normal") }
                 Button("移到屏幕左侧") {NotificationCenter.default.post(name:.liubaiSnap,object:nil)}
+                Button("自定义外观…") {route = SheetRoute(appearance:true)}
                 Button("添加系统小组件…") {route = SheetRoute(widget:true)}
                 Divider()
                 Button("导出备份…") {store.exportBackup()}
@@ -207,10 +212,10 @@ struct MainView: View {
                     Text(plan.title).font(.system(size:12)).lineSpacing(3).strikethrough(plan.completed).foregroundStyle(plan.completed ? Palette.secondary : Palette.ink).fixedSize(horizontal:false,vertical:true)
                     if plan.important && !plan.completed {Circle().fill(Color(red:0.72,green:0.48,blue:0.33)).frame(width:4,height:4)}
                 }
-                if plan.due != nil || plan.parentID != nil || showLevel {
+                if plan.scheduleLabel != nil || plan.parentID != nil || showLevel {
                     HStack(spacing:6) {
                         if showLevel {Text(plan.level.title).foregroundStyle(plan.level.color)}
-                        if let due = plan.due {Text(dueLabel(due) + (plan.startMinute == nil ? "" : " · " + plan.timeLabel)).foregroundStyle(plan.overdue ? Color(red:0.69,green:0.40,blue:0.31) : Palette.secondary)}
+                        if let schedule = plan.scheduleLabel {Text(schedule).foregroundStyle(plan.overdue ? Color(red:0.69,green:0.40,blue:0.31) : Palette.secondary)}
                         if let parentID = plan.parentID, let parent = store.plans.first(where:{$0.id == parentID}) {Image(systemName:"arrow.turn.up.right").font(.system(size:8)); Text(parent.title).lineLimit(1)}
                     }.font(.system(size:9)).foregroundStyle(Palette.secondary)
                 }
@@ -242,68 +247,56 @@ struct MainView: View {
 
 struct PlanEditor: View {
     @ObservedObject var store: PlanStore
+    @ObservedObject private var appearance = AppearanceStore.shared
     let original: Plan?
     let initialLevel: PlanLevel
     var initialDate: Date? = nil
     @Environment(\.dismiss) private var dismiss
-    @State private var title = ""
-    @State private var level = PlanLevel.day
-    @State private var notes = ""
-    @State private var hasDue = true
-    @State private var due = Date()
-    @State private var hasTime = false
-    @State private var hasEnd = false
-    @State private var startTime = Calendar.current.date(bySettingHour:9,minute:0,second:0,of:Date())!
-    @State private var endTime = Calendar.current.date(bySettingHour:10,minute:0,second:0,of:Date())!
-    private var minuteStart: Int { Calendar.current.component(.hour,from:startTime)*60 + Calendar.current.component(.minute,from:startTime) }
-    private var minuteEnd: Int { Calendar.current.component(.hour,from:endTime)*60 + Calendar.current.component(.minute,from:endTime) }
-    private var invalidTime: Bool { hasDue && hasTime && hasEnd && minuteEnd <= minuteStart }
-    @State private var important = false
-    @State private var parentID = ""
+    @State private var draft = Plan(title:"",level:.day)
     @FocusState private var titleFocused: Bool
     var body: some View {
-        VStack(alignment:.leading,spacing:19) {
-            HStack {Text(original == nil ? "写下一件想做的事" : "编辑计划").font(.system(size:19,weight:.medium,design:.serif)); Spacer(); Button {dismiss()} label:{Image(systemName:"xmark")}.buttonStyle(.plain).foregroundStyle(Palette.secondary)}
-            TextField("计划内容",text:$title,axis:.vertical).font(.system(size:15)).lineLimit(2...4).textFieldStyle(.plain).focused($titleFocused).padding(13).background(Palette.card,in:RoundedRectangle(cornerRadius:10))
-            VStack(alignment:.leading,spacing:15) {
-                Picker("所属周期",selection:$level) {ForEach(PlanLevel.allCases) {Text($0.title).tag($0)}}
-                Toggle("设置计划日期",isOn:$hasDue).toggleStyle(.switch).controlSize(.small)
-                if hasDue {
-                    DatePicker("计划日期",selection:$due,displayedComponents:.date).datePickerStyle(.field)
-                    Toggle("设置具体时间",isOn:$hasTime).toggleStyle(.switch).controlSize(.small)
-                    if hasTime {
-                        DatePicker("开始时间",selection:$startTime,displayedComponents:.hourAndMinute).datePickerStyle(.field)
-                        Toggle("设置结束时间",isOn:$hasEnd).toggleStyle(.switch).controlSize(.small)
-                        if hasEnd { DatePicker("结束时间",selection:$endTime,displayedComponents:.hourAndMinute).datePickerStyle(.field) }
-                        if invalidTime { Text("结束时间需晚于开始时间（同一天）。").font(.system(size:10)).foregroundStyle(.red) }
+        VStack(spacing:0) {
+            HStack {
+                Text(original == nil ? "写下一件想做的事" : "编辑计划").font(.system(size:19,weight:.medium,design:.serif))
+                Spacer()
+                Button {dismiss()} label:{Image(systemName:"xmark").frame(width:30,height:30).contentShape(Rectangle())}.buttonStyle(.plain).help("关闭编辑")
+            }.padding(.horizontal,24).padding(.top,20).padding(.bottom,12)
+            ScrollView {
+                VStack(alignment:.leading,spacing:18) {
+                    TextField("计划内容",text:$draft.title,axis:.vertical).font(.system(size:15)).lineLimit(2...4).textFieldStyle(.plain).focused($titleFocused).padding(13).background(Palette.card,in:RoundedRectangle(cornerRadius:10))
+                    Picker("所属周期",selection:$draft.level) {ForEach(PlanLevel.allCases) {Text($0.title).tag($0)}}
+                    PlanScheduleForm(plan:$draft)
+                    Toggle("标为重点",isOn:$draft.important).toggleStyle(.switch).controlSize(.small)
+                    let parents = store.plans.filter {$0.level.rank < draft.level.rank && $0.id != draft.id && (!$0.completed || $0.id == draft.parentID)}
+                    if !parents.isEmpty {
+                        Picker("关联目标",selection:Binding(get:{draft.parentID ?? ""},set:{draft.parentID = $0.isEmpty ? nil : $0})) {
+                            Text("不关联").tag(""); ForEach(parents) {Text("\($0.level.title) · \($0.title)").tag($0.id)}
+                        }
                     }
-                }
-                Toggle("标为重点",isOn:$important).toggleStyle(.switch).controlSize(.small)
-                let parents = store.plans.filter {$0.level.rank < level.rank && $0.id != original?.id && (!$0.completed || $0.id == parentID)}
-                if !parents.isEmpty {
-                    Picker("关联目标",selection:$parentID) {Text("不关联").tag(""); ForEach(parents) {Text("\($0.level.title) · \($0.title)").tag($0.id)}}
-                }
-            }.font(.system(size:12))
-            VStack(alignment:.leading,spacing:7) {Text("备注").font(.system(size:11)).foregroundStyle(Palette.secondary); TextEditor(text:$notes).font(.system(size:12)).scrollContentBackground(.hidden).frame(height:68).padding(8).background(Palette.card,in:RoundedRectangle(cornerRadius:10))}
-            HStack {Text(level.subtitle).font(.system(size:10)).foregroundStyle(Palette.secondary); Spacer(); Button("取消") {dismiss()}.keyboardShortcut(.cancelAction); Button("保存计划") {save()}.keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).tint(Palette.accent).disabled(title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || invalidTime)}
-        }.padding(25).frame(width:360).background(Palette.background).foregroundStyle(Palette.ink)
+                    VStack(alignment:.leading,spacing:7) {
+                        Text("备注").font(.system(size:11)).foregroundStyle(Palette.secondary)
+                        TextEditor(text:$draft.notes).font(.system(size:12)).scrollContentBackground(.hidden).frame(height:74).padding(8).background(Palette.card,in:RoundedRectangle(cornerRadius:10))
+                    }
+                }.font(.system(size:12)).padding(.horizontal,24).padding(.bottom,18)
+            }
+            Divider()
+            HStack {Spacer(); Button("取消") {dismiss()}.keyboardShortcut(.cancelAction)
+                Button("保存计划") {if store.save(draft) {dismiss()}}.keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).tint(Palette.accent)
+                    .disabled(draft.title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || !draft.hasValidSchedule)
+            }.padding(18)
+        }.frame(width:430,height:620).background(Palette.background).foregroundStyle(Palette.ink).preferredColorScheme(appearance.colorScheme)
         .onAppear {
-            if let p = original {
-                title = p.title; level = p.level; notes = p.notes; hasDue = p.due != nil; due = p.due ?? Date(); important = p.important; parentID = p.parentID ?? ""
-                hasTime = p.startMinute != nil; hasEnd = p.endMinute != nil
-                if let start = p.startMinute {startTime = Calendar.current.date(bySettingHour:start/60,minute:start%60,second:0,of:due)!}
-                if let end = p.endMinute {endTime = Calendar.current.date(bySettingHour:end/60,minute:end%60,second:0,of:due)!}
-            } else {level = initialLevel; hasDue = initialDate != nil || initialLevel.defaultDate() != nil; due = initialDate ?? initialLevel.defaultDate() ?? Date()}
+            draft = original ?? Plan(title:"",level:initialLevel,due:initialDate ?? initialLevel.defaultDate())
+            if original == nil && initialLevel.supportsInterval {
+                let date = initialDate ?? Date()
+                draft.interval = PlanInterval(start:PlanEndpoint(date:date),end:PlanEndpoint(date:PlanDates.adding(initialLevel == .long ? 90 : 7,to:date)))
+                draft.normalizeSchedule()
+            }
             titleFocused = true
         }
-        .onChange(of:level) {_,new in if let parent = store.plans.first(where:{$0.id == parentID}), parent.level.rank >= new.rank {parentID = ""}}
-    }
-    private func save() {
-        var plan = original ?? Plan(title:title,level:level)
-        plan.title = title; plan.level = level; plan.notes = notes; plan.due = hasDue ? Calendar.current.startOfDay(for:due) : nil; plan.important = important; plan.parentID = parentID.isEmpty ? nil : parentID
-        plan.startMinute = hasDue && hasTime ? minuteStart : nil
-        plan.endMinute = hasDue && hasTime && hasEnd ? minuteEnd : nil
-        if store.save(plan) {dismiss()}
+        .onChange(of:draft.level) {_,new in
+            if let parent = store.plans.first(where:{$0.id == draft.parentID}), parent.level.rank >= new.rank {draft.parentID = nil}
+        }
     }
 }
 
