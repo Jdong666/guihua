@@ -256,6 +256,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let oldPlanJSON = Data("{\"id\":\"legacy\",\"title\":\"old\",\"level\":\"day\",\"notes\":\"\",\"important\":false,\"completed\":false,\"created\":0,\"order\":0}".utf8)
         let noIntervalLegacy = try JSONDecoder().decode(Plan.self,from:oldPlanJSON)
         try check(noIntervalLegacy.interval == nil && noIntervalLegacy.repetition == nil && noIntervalLegacy.occurrenceDate == nil,"legacy plan decodes without new optional fields")
+        let carryStart = date(2026,12,31), carryDay = date(2027,1,2), carryNext = date(2027,1,3)
+        var carry = Plan(title:"跨年未完成事项",level:.day,due:carryStart,startMinute:540,endMinute:600)
+        try check(!carry.isToday(on:carryDay) && !carry.occurs(on:carryDay,now:carryDay),"daily carryover defaults off")
+        carry.autoCarryover = true
+        try check(carry.isToday(on:carryDay) && carry.occurs(on:carryDay,now:carryDay),"enabled task carries across year and missed days")
+        try check(!carry.occurs(on:carryStart,now:carryDay) && !carry.occurs(on:carryNext,now:carryDay),"carryover appears once on current day")
+        let carriedItems = PlanDates.items([carry],on:carryDay,now:carryDay)
+        try check(carriedItems.count == 1 && carriedItems[0].id == carry.id && carriedItems[0].due == carryStart && carriedItems[0].startMinute == 540 && carriedItems[0].endMinute == 600,"calendar carryover retains identity date and times")
+        try check(PlanDates.items([carry],on:carryNext,now:carryDay).isEmpty,"carryover is not projected into future days")
+        carry.completed = true; carry.completedAt = carryDay
+        try check(carry.occurs(on:carryDay,now:carryNext) && !carry.occurs(on:carryNext,now:carryNext),"completed carryover stays on completion day")
+        try check(PlanDates.items([carry],on:carryDay,now:carryNext).isEmpty && PlanDates.items([carry],on:carryDay,completed:true,now:carryNext).count == 1,"completed carryover respects completed filter")
+        carry.completed = false; carry.completedAt = nil
+        try check(carry.occurs(on:carryNext,now:carryNext),"reopening resumes carryover")
+        let carryData = try JSONEncoder().encode(carry)
+        let carryDecoded = try JSONDecoder().decode(Plan.self,from:carryData)
+        try check(carryDecoded == carry,"carryover survives backup roundtrip")
+        try check(store.save(carry),"save carryover setting")
+        let carryReload = PlanStore(directory:directory,startSync:false)
+        try check(carryReload.plans.first(where:{$0.id == carry.id})?.carriesForward == true,"carryover persists to disk")
+        store.delete(carry)
+        carry.autoCarryover = false
+        try check(!carry.isToday(on:carryNext) && carry.occurs(on:carryStart,now:carryNext),"disabling restores chosen date")
+        carry.autoCarryover = true; carry.level = .week; carry.normalizeSchedule()
+        try check(carry.autoCarryover == nil && !carry.occurs(on:carryNext,now:carryNext),"changing category clears carryover")
+        carry.level = .day; carry.autoCarryover = true; carry.reschedule(to:nil)
+        try check(!carry.carriesForward && carry.autoCarryover == nil && carry.isToday(on:carryNext),"clearing date leaves ordinary undated task")
+        try check(noIntervalLegacy.autoCarryover == nil && !noIntervalLegacy.carriesForward,"legacy tasks default carryover off")
         let yesterday = Calendar.current.date(byAdding:.day,value:-1,to:Date())!
         var old = Plan(title:"old completed daily",level:.day); old.completed = true; old.completedAt = yesterday
         try check(!old.isToday(),"old completions excluded")
@@ -297,6 +325,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let arranged = PlanDates.items([late,timed,allDay,finished,tomorrow,noDate],on:slot)
         try check(arranged.map(\.id) == [allDay.id,timed.id,late.id],"calendar filters exact day and sorts time before priority")
         try check(PlanDates.items([finished],on:slot,completed:true).count == 1,"calendar includes completed by scheduled date")
+        // Completion retains every row and its position in all schedule lists.
+        let fullListStore = PlanStore(directory:directory.appendingPathComponent("full-lists"),startSync:false)
+        let todayDate = cal.startOfDay(for:Date())
+        for index in 0..<12 {
+            let task = Plan(title:"完整显示第 \(index + 1) 项",level:.day,due:todayDate,order:Double(index))
+            try check(fullListStore.save(task),"save dense day fixture")
+        }
+        let fullBefore = PlanDates.items(fullListStore.plans,on:todayDate,completed:true)
+        let todayBefore = fullListStore.items(level:nil,today:true,query:"",completed:true)
+        let overviewBefore = fullListStore.items(level:.day,today:false,query:"",completed:true)
+        try check(fullBefore.count == 12,"all twelve same-day tasks are available")
+        let firstTask = fullBefore[0]
+        fullListStore.toggle(firstTask)
+        let fullAfter = PlanDates.items(fullListStore.plans,on:todayDate,completed:true)
+        try check(fullAfter.map(\.id) == fullBefore.map(\.id) && fullAfter[0].completed,"calendar completion retains rows and order")
+        try check(fullListStore.items(level:nil,today:true,query:"",completed:true).map(\.id) == todayBefore.map(\.id),"today retains completed task in place")
+        try check(fullListStore.items(level:.day,today:false,query:"",completed:true).map(\.id) == overviewBefore.map(\.id),"overview retains completed task in place")
+        fullListStore.toggle(fullAfter[0])
+        let fullReopened = PlanDates.items(fullListStore.plans,on:todayDate,completed:true)
+        try check(fullReopened.map(\.id) == fullBefore.map(\.id) && !fullReopened[0].completed,"cancel completion retains rows and order")
+        let reopenedStore = PlanStore(directory:directory.appendingPathComponent("full-lists"),startSync:false)
+        try check(reopenedStore.plans.count == 12 && reopenedStore.plans.allSatisfy {!$0.completed},"cancel completion persists across reopening")
+        let recurring = Plan(title:"每周课程",level:.week,due:todayDate,repetition:PlanRepeat(frequency:.weekly,weekdays:[cal.component(.weekday,from:todayDate)]))
+        try check(fullListStore.save(recurring),"save recurring completion fixture")
+        let course = PlanDates.items(fullListStore.plans,on:todayDate,completed:true).first {$0.id == recurring.id}!
+        fullListStore.toggle(course)
+        let doneCourse = PlanDates.items(fullListStore.plans,on:todayDate,completed:true).first {$0.id == recurring.id}!
+        try check(doneCourse.completed && fullListStore.items(level:nil,today:true,query:"",completed:true).contains {$0.id == recurring.id},"completed recurring occurrence remains visible")
+        let nextWeek = PlanDates.adding(7,to:todayDate)
+        try check(PlanDates.items(fullListStore.plans,on:nextWeek,completed:true).first {$0.id == recurring.id}?.completed == false,"course completion leaves next week untouched")
+        fullListStore.toggle(doneCourse)
+        try check(PlanDates.items(fullListStore.plans,on:todayDate,completed:true).first {$0.id == recurring.id}?.completed == false,"cancel recurring occurrence completion")
+        var scheduledDone = Plan(title:"当天安排仍保留",level:.day,due:todayDate)
+        scheduledDone.completed = true; scheduledDone.completedAt = PlanDates.adding(-1,to:todayDate)
+        try check(scheduledDone.isToday(on:todayDate),"today keeps scheduled completed items regardless of completion date")
         timed.notes = "阶段评审"
         try check(PlanDates.items([timed,late],on:slot,query:"阶段").count == 1,"calendar searches notes")
         try check(timed.timeLabel == "09:00–10:00" && allDay.timeLabel == "全天","time labels")

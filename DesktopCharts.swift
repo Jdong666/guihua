@@ -102,10 +102,9 @@ struct DesktopChartView: View {
     let kind: DesktopChartKind
     let close: () -> Void
     @State private var route: SheetRoute?
-    @State private var showCompleted = false
     @State private var day = Calendar.current.startOfDay(for:Date())
     @State private var followToday = true
-    private var dayPlans: [Plan] {PlanDates.items(store.plans,on:day,query:"",completed:showCompleted)}
+    private var dayPlans: [Plan] {PlanDates.items(store.plans,on:day,query:"",completed:true)}
     var body: some View {
         VStack(spacing:0) {
             HStack(spacing:8) {
@@ -123,7 +122,7 @@ struct DesktopChartView: View {
                 ScrollView {
                     if kind == .day {dayContent.padding(16)}
                     else {
-                        PlannerCalendar(store:store,scope:kind.scope,query:"",showCompleted:$showCompleted,viewportHeight:geometry.size.height-36,
+                        PlannerCalendar(store:store,scope:kind.scope,query:"",viewportHeight:geometry.size.height-36,
                             edit:{route = SheetRoute(plan:$0,level:$0.level)},add:{route = SheetRoute(level:kind == .week ? .week : .month,date:$0)})
                             .padding(16)
                     }
@@ -149,7 +148,7 @@ struct DesktopChartView: View {
             }.buttonStyle(.plain)
             let all = PlanDates.items(store.plans,on:day,query:"",completed:true)
             let completed = all.filter(\.completed).count
-            HStack {Text("已完成 \(completed) / \(all.count)"); Spacer(); Toggle("显示已完成",isOn:$showCompleted).toggleStyle(.checkbox)}
+            HStack {Text("已完成 \(completed) / \(all.count)"); Spacer(); Text("点击右侧勾选可取消")}
                 .font(.system(size:10)).foregroundStyle(Palette.secondary)
             ProgressView(value:all.isEmpty ? 0 : Double(completed)/Double(all.count)).tint(Palette.accent)
             if dayPlans.isEmpty {
@@ -160,15 +159,14 @@ struct DesktopChartView: View {
             }
             ForEach(dayPlans) {plan in
                 HStack(alignment:.top,spacing:5) {
-                    Button {store.toggle(plan)} label:{Image(systemName:plan.completed ? "checkmark.circle.fill" : "circle").font(.system(size:17)).foregroundStyle(plan.level.color).frame(width:32,height:38).contentShape(Rectangle())}
-                        .buttonStyle(.plain).accessibilityLabel((plan.completed ? "重新打开：" : "完成：") + plan.title)
                     Button {route = SheetRoute(plan:store.plans.first(where:{$0.id == plan.id}) ?? plan,level:plan.level)} label:{
                         VStack(alignment:.leading,spacing:7) {
                             HStack {Text(plan.calendarTimeLabel).foregroundStyle(plan.level.color); Spacer(); Text(plan.level.title).foregroundStyle(Palette.secondary)}.font(.system(size:10))
-                            Text(plan.title).font(.system(size:13,weight:.medium)).strikethrough(plan.completed).multilineTextAlignment(.leading)
-                            if !plan.notes.isEmpty {Text(plan.notes).font(.system(size:11)).foregroundStyle(Palette.secondary).lineLimit(3)}
+                            Text(plan.title).font(.system(size:13,weight:.medium)).multilineTextAlignment(.leading)
+                            if !plan.notes.isEmpty {Text(plan.notes).font(.system(size:11)).foregroundStyle(Palette.secondary).fixedSize(horizontal:false,vertical:true)}
                         }.padding(.vertical,10).frame(maxWidth:.infinity,minHeight:50,alignment:.leading).contentShape(Rectangle())
                     }.buttonStyle(.plain).accessibilityLabel("编辑：" + plan.title)
+                    PlanCompletionButton(plan:plan) {store.toggle(plan)}
                 }.padding(.horizontal,8).background(Palette.card,in:RoundedRectangle(cornerRadius:9))
             }
             Text("显示日、周、月的具体安排；固定计划每次单独勾选完成。").font(.system(size:10)).foregroundStyle(Palette.secondary)

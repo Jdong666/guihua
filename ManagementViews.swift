@@ -14,7 +14,7 @@ struct PlanManagement: View {
     @ObservedObject var store: PlanStore
     @Binding var dirty: Bool
     @State private var level: PlanLevel?
-    @State private var status = ManagementStatus.open
+    @State private var status = ManagementStatus.all
     @State private var dateFilter = ManagementDate.all
     @State private var query = ""
     @State private var checked = Set<String>()
@@ -212,15 +212,10 @@ struct PlanManagement: View {
                     .frame(width:32).frame(minHeight:60).contentShape(Rectangle())
             }.buttonStyle(.plain).help("选择这条计划以批量处理").accessibilityLabel("选择：" + p.title)
                 .accessibilityValue(checked.contains(p.id) ? "已选择" : "未选择")
-            Button {if !hasChanges {if p.activeRepeat != nil {store.toggleSeries(p)} else {store.toggle(p)}}} label:{
-                Image(systemName:p.completed ? "checkmark.circle.fill" : "circle").font(.system(size:17)).foregroundStyle(p.level.color)
-                    .frame(width:32).frame(minHeight:60).contentShape(Rectangle())
-            }.buttonStyle(.plain).disabled(hasChanges).help(p.activeRepeat != nil ? (p.completed ? "恢复整组固定计划" : "结束整组固定计划；当次完成请在图表中勾选") : (p.completed ? "设为未完成" : "标记完成"))
-                .accessibilityLabel(p.completed ? "重新打开：" + p.title : "完成：" + p.title)
             Button {choose(p)} label:{
                 VStack(alignment:.leading,spacing:6) {
                     HStack(alignment:.top,spacing:4) {
-                        Text(p.title).font(.system(size:12,weight:.medium)).lineLimit(2).multilineTextAlignment(.leading).strikethrough(p.completed)
+                        Text(p.title).font(.system(size:12,weight:.medium)).lineLimit(2).multilineTextAlignment(.leading)
                         if p.important {Image(systemName:"star.fill").font(.system(size:9)).foregroundStyle(p.level.color)}
                         Spacer(minLength:0)
                     }
@@ -232,6 +227,11 @@ struct PlanManagement: View {
                     if !p.notes.isEmpty {Text(p.notes).font(.system(size:10)).foregroundStyle(Palette.secondary).lineLimit(1)}
                 }.padding(.vertical,12).padding(.horizontal,6).frame(maxWidth:.infinity,minHeight:60,alignment:.leading).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityLabel("编辑：" + p.title)
+            Button {if !hasChanges {if p.activeRepeat != nil {store.toggleSeries(p)} else {store.toggle(p)}}} label:{
+                Image(systemName:p.completed ? "checkmark.circle.fill" : "circle").font(.system(size:17)).foregroundStyle(p.level.color)
+                    .frame(width:32).frame(minHeight:60).contentShape(Rectangle())
+            }.buttonStyle(.plain).disabled(hasChanges).help(p.activeRepeat != nil ? (p.completed ? "恢复整组固定计划" : "结束整组固定计划；当次完成请在图表中勾选") : (p.completed ? "设为未完成" : "标记完成"))
+                .accessibilityLabel(p.completed ? "重新打开：" + p.title : "完成：" + p.title)
             Button(role:.destructive) {requestDelete([p.id])} label:{
                 Image(systemName:"trash").font(.system(size:13)).foregroundStyle(Palette.secondary)
                     .frame(width:34).frame(minHeight:60).contentShape(Rectangle())

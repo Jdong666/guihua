@@ -23,7 +23,6 @@ struct PlannerCalendar: View {
     @ObservedObject var store: PlanStore
     let scope: PlannerScope
     let query: String
-    @Binding var showCompleted: Bool
     let viewportHeight: CGFloat
     let edit: (Plan) -> Void
     let add: (Date) -> Void
@@ -34,14 +33,13 @@ struct PlannerCalendar: View {
     private var cal: Calendar {PlanDates.calendar}
     private var days: [Date] {scope == .week ? PlanDates.week(anchor) : PlanDates.month(anchor)}
     private var cellHeight: CGFloat {max(94,(viewportHeight - 147)/CGFloat(days.count/7) - 1)}
-    private var cellLimit: Int {cellHeight >= 184 ? 3 : cellHeight >= 148 ? 2 : 1}
     private var periodTitle: String {
         if scope == .month {return anchor.formatted(.dateTime.year().month(.wide))}
         let week = PlanDates.week(anchor)
         let format = Date.FormatStyle.dateTime.year().month().day().locale(Locale(identifier:"zh_CN"))
         return week[0].formatted(format) + " — " + week[6].formatted(format)
     }
-    private func items(_ date: Date) -> [Plan] {PlanDates.items(store.plans,on:date,query:query,completed:showCompleted)}
+    private func items(_ date: Date) -> [Plan] {PlanDates.items(store.plans,on:date,query:query,completed:true)}
     private func shift(_ step: Int) {
         followCurrent = false
         if scope == .week {anchor = PlanDates.adding(step*7,to:anchor)}
@@ -56,7 +54,7 @@ struct PlannerCalendar: View {
                     HStack(spacing:4) {Circle().fill(level.color).frame(width:5,height:5); Text(level.title)}
                 }
                 Spacer()
-                Toggle("显示已完成",isOn:$showCompleted).toggleStyle(.checkbox)
+                Text("完成后保留，点击右侧勾选可取消")
             }.font(.system(size:10)).foregroundStyle(Palette.secondary)
             let undated = store.plans.filter {!$0.completed && $0.level.isDailySchedule && !$0.hasCalendarDate}.count
             Text("按计划日期排列 · 全天事项在前，具体时间在后" + (undated > 0 ? " · 另有 \(undated) 项未设日期，可在「全部计划」中安排。" : " · 点击日期添加，点击事项编辑。"))
@@ -140,16 +138,13 @@ struct PlannerCalendar: View {
                         .foregroundStyle(isToday ? .white : inMonth ? Palette.ink : Palette.secondary)
                         .frame(width:23,height:23).background(isToday ? Palette.accent : .clear,in:Circle()).frame(minWidth:30,minHeight:30).contentShape(Rectangle())
                 }.buttonStyle(.plain).help("查看 \(date.formatted(.dateTime.month().day())) 的计划")
-                if plans.count > cellLimit {Text("\(plans.count)项").font(.system(size:8)).foregroundStyle(Palette.secondary)}
+                if !plans.isEmpty {Text("\(plans.count)项").font(.system(size:8)).foregroundStyle(Palette.secondary)}
                 Spacer(minLength:0)
                 plus(date)
             }
-            ForEach(Array(plans.prefix(cellLimit))) {plan in calendarTask(plan,compact:true)}
-            if plans.count > cellLimit && cellHeight >= 126 {
-                Button {selectedDay = CalendarDay(date:date)} label:{Text("还有 \(plans.count-cellLimit) 项 · 展开").font(.system(size:9)).foregroundStyle(Palette.accent).frame(maxWidth:.infinity,minHeight:24,alignment:.leading).contentShape(Rectangle())}.buttonStyle(.plain)
-            }
+            ForEach(plans) {plan in calendarTask(plan,compact:true)}
             Spacer(minLength:0)
-        }.padding(6).frame(maxWidth:.infinity,alignment:.topLeading).frame(height:cellHeight,alignment:.top)
+        }.padding(6).frame(maxWidth:.infinity,alignment:.topLeading).frame(minHeight:cellHeight,maxHeight:.infinity,alignment:.top)
             .background {
                 Button {selectedDay = CalendarDay(date:date)} label:{
                     Rectangle().fill(isToday ? Palette.accent.opacity(0.035) : inMonth ? Palette.card : Palette.background).contentShape(Rectangle())
@@ -163,16 +158,14 @@ struct PlannerCalendar: View {
     }
     private func calendarTask(_ plan: Plan,compact: Bool) -> some View {
         HStack(alignment:.top,spacing:5) {
-            Button {store.toggle(plan)} label:{Image(systemName:plan.completed ? "checkmark.circle.fill" : "circle").font(.system(size:12)).foregroundStyle(plan.level.color).frame(width:26,height:compact ? 26 : 30).contentShape(Rectangle())}
-                .buttonStyle(.plain).accessibilityLabel(plan.completed ? "重新打开：\(plan.title)" : "完成：\(plan.title)")
             Button {openEditor(plan)} label:{
                 Group {
                     if compact {
-                        HStack(spacing:4) {
+                        VStack(alignment:.leading,spacing:3) {
                             Text(plan.startMinute.map {String(format:"%02d:%02d",$0/60,$0%60)} ?? "全天")
                                 .font(.system(size:8,weight:.medium,design:.rounded)).foregroundStyle(plan.level.color).fixedSize()
-                            Text((plan.important ? "★ " : "") + plan.title).font(.system(size:10)).lineLimit(1)
-                                .strikethrough(plan.completed).foregroundStyle(plan.completed ? Palette.secondary : Palette.ink)
+                            Text((plan.important ? "★ " : "") + plan.title).font(.system(size:10))
+                                .foregroundStyle(Palette.ink).multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:true)
                         }
                     } else {
                         VStack(alignment:.leading,spacing:4) {
@@ -180,16 +173,16 @@ struct PlannerCalendar: View {
                                 Text(plan.calendarTimeLabel).font(.system(size:10,weight:.medium,design:.rounded)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
                                 if plan.important {Image(systemName:"star.fill").font(.system(size:7))}
                             }.foregroundStyle(plan.level.color)
-                            Text(plan.title).font(.system(size:11)).foregroundStyle(plan.completed ? Palette.secondary : Palette.ink)
-                                .strikethrough(plan.completed).lineLimit(5).multilineTextAlignment(.leading)
+                            Text(plan.title).font(.system(size:11)).foregroundStyle(Palette.ink)
+                                .multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:true)
                             Text(plan.level.title).font(.system(size:8)).foregroundStyle(Palette.secondary)
                         }
                     }
                 }.padding(.vertical,compact ? 2 : 4).frame(maxWidth:.infinity,minHeight:compact ? 26 : 30,alignment:.leading).contentShape(Rectangle())
             }.buttonStyle(.plain).help(plan.calendarTimeLabel + " · " + plan.title + (plan.notes.isEmpty ? "" : "\n" + plan.notes))
+            PlanCompletionButton(plan:plan) {store.toggle(plan)}
         }.padding(compact ? 0 : 7).padding(.vertical,compact ? 1 : 0)
             .background(compact ? .clear : plan.level.color.opacity(0.045),in:RoundedRectangle(cornerRadius:7))
-            .opacity(plan.completed ? 0.65 : 1)
     }
     private func openEditor(_ occurrence: Plan) {
         let plan = store.plans.first(where:{$0.id == occurrence.id}) ?? occurrence
@@ -221,5 +214,21 @@ struct PlannerCalendar: View {
                 DispatchQueue.main.asyncAfter(deadline:.now()+0.25) {add(date)}
             }.buttonStyle(.borderedProminent).tint(Palette.accent)
         }.padding(24).frame(width:400).background(Palette.background).foregroundStyle(Palette.ink)
+    }
+}
+
+// Keep completion separate from editing and provide the same reversible control in every chart.
+struct PlanCompletionButton: View {
+    let plan: Plan
+    let action: () -> Void
+    var body: some View {
+        Button(action:action) {
+            Image(systemName:plan.completed ? "checkmark.circle.fill" : "circle")
+                .font(.system(size:15)).foregroundStyle(plan.level.color)
+                .frame(width:32,height:32).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .help(plan.completed ? "取消完成" : "标记完成")
+            .accessibilityLabel((plan.completed ? "取消完成：" : "完成：") + plan.title)
+            .accessibilityValue(plan.completed ? "已完成" : "未完成")
     }
 }

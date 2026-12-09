@@ -216,10 +216,10 @@ final class PlanStore: ObservableObject {
         } catch { events.reset(); fail(error) }
     }
     func items(level: PlanLevel?, today: Bool, query: String, completed: Bool) -> [Plan] {
-        plans.map { today ? $0.occurrence(on:Date()) : $0 }.filter { plan in
-            (level == nil || plan.level == level) && (!today || plan.isToday()) && (completed || !plan.completed) && (query.isEmpty || (plan.title + " " + plan.notes).localizedCaseInsensitiveContains(query))
+        let now = Date()
+        return plans.map { today ? $0.occurrence(on:now) : $0 }.filter { plan in
+            (level == nil || plan.level == level) && (!today || plan.isToday(on:now)) && (completed || !plan.completed) && (query.isEmpty || (plan.title + " " + plan.notes).localizedCaseInsensitiveContains(query))
         }.sorted {
-            if $0.completed != $1.completed { return !$0.completed }
             if $0.important != $1.important { return $0.important }
             if $0.due != $1.due { return ($0.due ?? $0.activeInterval?.start.calendarDate ?? .distantFuture) < ($1.due ?? $1.activeInterval?.start.calendarDate ?? .distantFuture) }
             return $0.order < $1.order

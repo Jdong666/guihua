@@ -18,12 +18,10 @@ struct MainView: View {
     @State private var pendingScope: PlannerScope?
     @State private var query = ""
     @State private var showSearch = false
-    @State private var showCompleted = false
     @State private var collapsed: Set<PlanLevel> = []
     @State private var route: SheetRoute?
     @State private var pin = false
     @State private var desktop = false
-    @State private var expanded: Set<PlanLevel> = []
     @State private var deleting: Plan?
     let preview: Bool
     var body: some View {
@@ -46,7 +44,7 @@ struct MainView: View {
                         }.padding(10).background(Palette.card,in:RoundedRectangle(cornerRadius:10))
                     }
                     if scope.isCalendar {
-                        PlannerCalendar(store:store,scope:scope,query:query,showCompleted:$showCompleted,viewportHeight:geometry.size.height - 78 - (showSearch ? 50 : 0),
+                        PlannerCalendar(store:store,scope:scope,query:query,viewportHeight:geometry.size.height - 78 - (showSearch ? 50 : 0),
                             edit:{route = SheetRoute(plan:$0,level:$0.level)},
                             add:{route = SheetRoute(level:scope == .week ? .week : .month,date:$0)})
                     } else if scope == .today { todayContent } else { overviewContent }
@@ -109,7 +107,6 @@ struct MainView: View {
                 .menuStyle(.borderlessButton).fixedSize().help("添加日、周、月桌面图表")
             Menu {
                 Button("新建计划",systemImage:"plus") {newPlan()}.keyboardShortcut("n")
-                Toggle("显示已完成",isOn:$showCompleted)
                 Button("撤销上次操作") {store.undo()}.disabled(!store.canUndo).keyboardShortcut("z")
                 Divider()
                 Button(desktop ? "退出桌面模式" : "贴在桌面（显示在其他窗口后方）") { desktop.toggle(); pin = false; NotificationCenter.default.post(name:.liubaiWindowMode,object:desktop ? "desktop" : "normal") }
@@ -166,7 +163,7 @@ struct MainView: View {
         VStack(spacing:13) { ForEach(PlanLevel.allCases) {level in section(level)} }
     }
     private func section(_ level: PlanLevel) -> some View {
-        let items = store.items(level:level,today:false,query:query,completed:showCompleted)
+        let items = store.items(level:level,today:false,query:query,completed:true)
         let openCount = store.plans.filter {$0.level == level && !$0.completed}.count
         return VStack(alignment:.leading,spacing:0) {
             HStack(spacing:9) {
@@ -181,18 +178,14 @@ struct MainView: View {
                 if items.isEmpty {
                     Button {route = SheetRoute(level:level)} label:{HStack(spacing:5){Text("写下一件想做的事"); Image(systemName:"arrow.up.right").font(.system(size:8))}.font(.system(size:11)).foregroundStyle(Palette.secondary.opacity(0.72)).frame(maxWidth:.infinity,alignment:.leading).padding(.leading,15).padding(.bottom,15)}.buttonStyle(.plain)
                 } else {
-                    let displayed = expanded.contains(level) ? items : Array(items.prefix(4))
-                    VStack(spacing:0) {ForEach(displayed) {plan in taskRow(plan)}}.padding(.horizontal,13)
-                    if items.count > 4 {
-                        Button {if expanded.contains(level) {expanded.remove(level)} else {expanded.insert(level)}} label:{Text(expanded.contains(level) ? "收起" : "查看另外 \(items.count-4) 项").font(.system(size:10)).foregroundStyle(level.color).frame(maxWidth:.infinity,alignment:.leading).padding(.leading,39).padding(.vertical,7)}.buttonStyle(.plain)
-                    }
+                    VStack(spacing:0) {ForEach(items) {plan in taskRow(plan)}}.padding(.horizontal,13)
                     Color.clear.frame(height:5)
                 }
             }
         }.background(Palette.card,in:RoundedRectangle(cornerRadius:14)).overlay(RoundedRectangle(cornerRadius:14).stroke(Palette.line.opacity(0.6),lineWidth:0.6))
     }
     private var todayContent: some View {
-        let items = store.items(level:nil,today:true,query:query,completed:showCompleted)
+        let items = store.items(level:nil,today:true,query:query,completed:true)
         return VStack(alignment:.leading,spacing:12) {
             HStack {Text("今日清单").font(.system(size:12,weight:.semibold)); Spacer(); Text("\(items.filter{!$0.completed}.count) 件待办").font(.system(size:10)).foregroundStyle(Palette.secondary)}
             if items.isEmpty {
@@ -204,16 +197,9 @@ struct MainView: View {
     }
     private func taskRow(_ plan: Plan,showLevel: Bool = false) -> some View {
         HStack(alignment:.top,spacing:9) {
-            Button {
-                if plan.activeRepeat != nil && plan.occurrenceDate == nil {route = SheetRoute(plan:plan,level:plan.level)}
-                else {store.toggle(plan)}
-            } label:{
-                ZStack {if plan.activeRepeat != nil && plan.occurrenceDate == nil {Image(systemName:"repeat").foregroundStyle(plan.level.color)} else {Circle().stroke(plan.completed ? plan.level.color : Palette.line.opacity(1.7),lineWidth:1.2); if plan.completed {Circle().fill(plan.level.color); Image(systemName:"checkmark").font(.system(size:8,weight:.bold)).foregroundStyle(.white)}}}.frame(width:15,height:15).frame(width:30,height:30).contentShape(Rectangle())
-            }.buttonStyle(.plain).help(plan.activeRepeat != nil && plan.occurrenceDate == nil ? "编辑固定计划；在日、周、月图表中勾选当次安排" : "勾选当次安排")
-                .accessibilityLabel(plan.activeRepeat != nil && plan.occurrenceDate == nil ? "编辑固定计划：" + plan.title : plan.completed ? "重新打开：\(plan.title)" : "完成：\(plan.title)")
             VStack(alignment:.leading,spacing:5) {
                 HStack(alignment:.firstTextBaseline,spacing:5) {
-                    Text(plan.title).font(.system(size:12)).lineSpacing(3).strikethrough(plan.completed).foregroundStyle(plan.completed ? Palette.secondary : Palette.ink).fixedSize(horizontal:false,vertical:true)
+                    Text(plan.title).font(.system(size:12)).lineSpacing(3).foregroundStyle(Palette.ink).fixedSize(horizontal:false,vertical:true)
                     if plan.important && !plan.completed {Circle().fill(Color(red:0.72,green:0.48,blue:0.33)).frame(width:4,height:4)}
                 }
                 if plan.scheduleLabel != nil || plan.parentID != nil || showLevel {
@@ -224,6 +210,13 @@ struct MainView: View {
                     }.font(.system(size:9)).foregroundStyle(Palette.secondary)
                 }
             }.padding(.vertical,7).frame(maxWidth:.infinity,minHeight:36,alignment:.leading).contentShape(Rectangle()).onTapGesture {route = SheetRoute(plan:store.plans.first(where:{$0.id == plan.id}) ?? plan,level:plan.level)}
+            Button {
+                if plan.activeRepeat != nil && plan.occurrenceDate == nil {route = SheetRoute(plan:plan,level:plan.level)}
+                else {store.toggle(plan)}
+            } label:{
+                ZStack {if plan.activeRepeat != nil && plan.occurrenceDate == nil {Image(systemName:"repeat").foregroundStyle(plan.level.color)} else {Circle().stroke(plan.completed ? plan.level.color : Palette.line.opacity(1.7),lineWidth:1.2); if plan.completed {Circle().fill(plan.level.color); Image(systemName:"checkmark").font(.system(size:8,weight:.bold)).foregroundStyle(.white)}}}.frame(width:15,height:15).frame(width:30,height:30).contentShape(Rectangle())
+            }.buttonStyle(.plain).help(plan.activeRepeat != nil && plan.occurrenceDate == nil ? "编辑固定计划；在日、周、月图表中勾选当次安排" : (plan.completed ? "取消完成" : "标记完成"))
+                .accessibilityLabel(plan.activeRepeat != nil && plan.occurrenceDate == nil ? "编辑固定计划：" + plan.title : plan.completed ? "重新打开：\(plan.title)" : "完成：\(plan.title)")
         }.padding(.vertical,7)
         .contextMenu {
             Button("编辑计划") {route = SheetRoute(plan:store.plans.first(where:{$0.id == plan.id}) ?? plan,level:plan.level)}

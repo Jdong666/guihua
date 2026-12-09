@@ -85,6 +85,8 @@ struct Plan: Identifiable, Codable, Equatable {
     var reminderID: String?
     var interval: PlanInterval?
     var repetition: PlanRepeat?
+    // Optional so archives created before this setting continue to decode as disabled.
+    var autoCarryover: Bool?
     // A calendar projection carries the date being checked, never persisted by PlanStore.
     var occurrenceDate: Date?
 
@@ -123,15 +125,33 @@ struct Plan: Identifiable, Codable, Equatable {
     }
 
 
+    var carriesForward: Bool { level == .day && due != nil && autoCarryover == true }
+    func displayedDate(relativeTo now: Date = Date()) -> Date? {
+        guard carriesForward, let due else {return due}
+        let cal = PlanDates.calendar
+        // Keep the chosen date intact for editing and reminders; move its calendar placement.
+        let lastDay = completed ? (completedAt ?? due) : now
+        return max(cal.startOfDay(for:due),cal.startOfDay(for:lastDay))
+    }
+    var isCarriedForward: Bool {
+        guard carriesForward, let due, let displayed = displayedDate() else {return false}
+        return PlanDates.calendar.startOfDay(for:due) < displayed
+    }
+
     var activeInterval: PlanInterval? { level.supportsInterval ? interval : nil }
     var hasCalendarDate: Bool { activeInterval.map { !$0.calendarDates.isEmpty } ?? (due != nil) }
     var scheduleLabel: String? {
         if let interval = activeInterval { return interval.label }
         if let repeatLabel {return repeatLabel}
-        return due.map { $0.formatted(.dateTime.month().day()) + (startMinute == nil ? "" : " · " + timeLabel) }
+        return due.map { original in
+            var label = original.formatted(.dateTime.month().day())
+            if isCarriedForward, let displayed = displayedDate() {label += " · 延续至 " + displayed.formatted(.dateTime.month().day())}
+            else if carriesForward {label += " · 自动延续"}
+            return label + (startMinute == nil ? "" : " · " + timeLabel)
+        }
     }
     var calendarTimeLabel: String {
-        guard let rule = activeRepeat else {return timeLabel}
+        guard let rule = activeRepeat else {return (isCarriedForward ? "延续 · " : "") + timeLabel}
         if rule.frequency == .weekly, let occurrenceDate {
             let day = PlanDates.calendar.component(.weekday,from:occurrenceDate)
             return "周" + [1:"日",2:"一",3:"二",4:"三",5:"四",6:"五",7:"六"][day]! + " " + timeLabel
@@ -139,7 +159,7 @@ struct Plan: Identifiable, Codable, Equatable {
         return "每月" + (due.map {String(PlanDates.calendar.component(.day,from:$0))} ?? "") + "日 " + timeLabel
     }
     var hasValidSchedule: Bool { hasValidTime && (activeInterval?.validationMessage == nil) && repeatValidation == nil }
-    func occurs(on date: Date) -> Bool {
+    func occurs(on date: Date, now: Date = Date()) -> Bool {
         if let interval = activeInterval { return interval.occurs(on:date) }
         if let rule = activeRepeat, let due {
             let cal = PlanDates.calendar, day = PlanDates.calendar.startOfDay(for:date)
@@ -148,9 +168,10 @@ struct Plan: Identifiable, Codable, Equatable {
             let wanted = min(cal.component(.day,from:due),cal.range(of:.day,in:.month,for:day)!.count)
             return cal.component(.day,from:day) == wanted
         }
-        return due.map { PlanDates.calendar.isDate($0,inSameDayAs:date) } == true
+        return displayedDate(relativeTo:now).map { PlanDates.calendar.isDate($0,inSameDayAs:date) } == true
     }
     mutating func normalizeSchedule() {
+        if level != .day || due == nil {autoCarryover = nil}
         if activeRepeat == nil {repetition = nil}
         occurrenceDate = nil
         if let interval = activeInterval {
@@ -159,7 +180,7 @@ struct Plan: Identifiable, Codable, Equatable {
         } else { interval = nil }
     }
     mutating func reschedule(to date: Date?) {
-        guard let date else {due = nil; interval = nil; repetition = nil; startMinute = nil; endMinute = nil; return}
+        guard let date else {due = nil; interval = nil; repetition = nil; autoCarryover = nil; startMinute = nil; endMinute = nil; return}
         let day = PlanDates.calendar.startOfDay(for:date)
         if var interval = activeInterval, let reference = interval.end.calendarDate ?? interval.start.calendarDate {
             let delta = PlanDates.calendar.dateComponents([.day],from:reference,to:day).day ?? 0
@@ -208,8 +229,13 @@ struct Plan: Identifiable, Codable, Equatable {
         guard level.isDailySchedule else {return false}
         if activeRepeat != nil {return occurs(on:date)}
         let cal = Calendar.current
-        if completed { return completedAt.map { cal.isDate($0,inSameDayAs:date) } ?? false }
-        if let due { return cal.startOfDay(for:due) <= cal.startOfDay(for:date) }
+        if level == .day, due != nil {return occurs(on:date,now:date)}
+        if completed {
+            return due.map {cal.isDate($0,inSameDayAs:date)} == true || completedAt.map {cal.isDate($0,inSameDayAs:date)} == true
+        }
+        if let due {
+            return cal.startOfDay(for:due) <= cal.startOfDay(for:date)
+        }
         return level == .day
     }
 }
@@ -247,13 +273,12 @@ enum PlanDates {
         let offset = calendar.dateComponents([.day],from:start,to:first).day!
         return (0..<((count+offset+6)/7*7)).map { adding($0,to:start) }
     }
-    static func items(_ plans: [Plan], on date: Date, query: String = "", completed: Bool = false) -> [Plan] {
+    static func items(_ plans: [Plan], on date: Date, query: String = "", completed: Bool = false, now: Date = Date()) -> [Plan] {
         plans.filter { $0.level.isDailySchedule }.map {$0.occurrence(on:date)}.filter { p in
-            p.occurs(on:date) && (completed || !p.completed) &&
+            p.occurs(on:date,now:now) && (completed || !p.completed) &&
             (query.isEmpty || (p.title + " " + p.notes).localizedCaseInsensitiveContains(query))
         }.sorted {
             if $0.startMinute != $1.startMinute { return ($0.startMinute ?? -1) < ($1.startMinute ?? -1) }
-            if $0.completed != $1.completed { return !$0.completed }
             if $0.important != $1.important { return $0.important }
             if $0.order != $1.order { return $0.order < $1.order }
             return $0.id < $1.id

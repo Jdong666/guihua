@@ -29,7 +29,7 @@ struct PlanScheduleForm: View {
                     Text("计划日期").font(.system(size:11,weight:.medium)).foregroundStyle(Palette.secondary); Spacer()
                     Button("今天") {plan.due = PlanDates.calendar.startOfDay(for:Date())}.buttonStyle(.plain)
                     Button("明天") {plan.due = PlanDates.adding(1,to:Date())}.buttonStyle(.plain)
-                    Button("清除") {plan.due = nil; plan.startMinute = nil; plan.endMinute = nil; plan.repetition = nil}.buttonStyle(.plain).disabled(plan.due == nil)
+                    Button("清除") {plan.due = nil; plan.startMinute = nil; plan.endMinute = nil; plan.repetition = nil; plan.autoCarryover = nil}.buttonStyle(.plain).disabled(plan.due == nil)
                 }.font(.system(size:10)).foregroundStyle(Palette.accent)
                 if plan.due != nil {DatePicker("日期",selection:dateBinding,displayedComponents:.date).datePickerStyle(.field)}
                 else {Text("未排期 · 不会显示在周历和月历中").font(.system(size:10)).foregroundStyle(Palette.secondary)}
@@ -37,6 +37,15 @@ struct PlanScheduleForm: View {
                 if plan.startMinute != nil {DatePicker("开始时间",selection:timeBinding(end:false),displayedComponents:.hourAndMinute).datePickerStyle(.field)}
                 if plan.endMinute != nil {DatePicker("结束时间",selection:timeBinding(end:true),displayedComponents:.hourAndMinute).datePickerStyle(.field)}
                 if !plan.hasValidTime {Text("结束时间须晚于开始时间，且在同一天。") .font(.system(size:10)).foregroundStyle(.red)}
+                if plan.level == .day {
+                    Divider()
+                    Toggle("未完成自动延续到次日",isOn:Binding(get:{plan.carriesForward},set:{enabled in
+                        plan.autoCarryover = enabled
+                        if enabled && plan.due == nil {plan.due = PlanDates.calendar.startOfDay(for:Date())}
+                    })).toggleStyle(.switch).controlSize(.small)
+                    Text(plan.carriesForward ? "未完成时继续显示在当天的清单和日、周、月图表中，完成后停止延续。保留原计划日期和时间，不会复制新事项。" : "关闭后只按所选日期安排，不会自动延续。未排期的日计划仍保留在今日清单中。")
+                        .font(.system(size:10)).foregroundStyle(Palette.secondary).fixedSize(horizontal:false,vertical:true)
+                }
                 if plan.level.supportsRepeat {repeatControls}
             }
         }.onChange(of:plan.level) {_,_ in plan.normalizeSchedule()}
