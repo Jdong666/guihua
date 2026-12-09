@@ -70,7 +70,7 @@ final class PlanStore: ObservableObject {
     private func fail(_ err: Error) { error = err.localizedDescription }
     private func validate(_ plan: Plan, among candidates: [Plan]? = nil) throws {
         guard !plan.title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { throw issue("请先写下计划内容。") }
-        if let message = plan.activeInterval?.validationMessage {throw issue(message)}
+        if let message = plan.activeInterval?.validationMessage ?? plan.repeatValidation {throw issue(message)}
         if let start = plan.startMinute {
             guard plan.due != nil, (0..<1440).contains(start) else { throw issue("请为时间选择有效的计划日期。") }
         }
@@ -87,6 +87,9 @@ final class PlanStore: ObservableObject {
     func save(_ plan: Plan) -> Bool {
         guard !busy else { return false }
         var updated = plan; updated.title = plan.title.trimmingCharacters(in:.whitespacesAndNewlines)
+        if plan.occurrenceDate != nil, let original = plans.first(where:{$0.id == plan.id}) {
+            updated.completed = original.completed; updated.completedAt = original.completedAt
+        }
         updated.normalizeSchedule()
         do {
             try validate(updated)
@@ -102,7 +105,19 @@ final class PlanStore: ObservableObject {
         } catch { fail(error); return false }
     }
     func toggle(_ plan: Plan) {
-        var updated = plan; updated.completed.toggle(); updated.completedAt = updated.completed ? Date() : nil
+        guard var updated = plans.first(where:{$0.id == plan.id}) else {return}
+        if let rule = updated.activeRepeat, let date = plan.occurrenceDate {
+            guard updated.occurs(on:date), !updated.completed else {return}
+            let key = PlanDates.dayKey(date)
+            updated.repetition?.completedDays = rule.completedDays.contains(key) ? rule.completedDays.filter {$0 != key} : rule.completedDays + [key]
+        } else {
+            updated.completed.toggle(); updated.completedAt = updated.completed ? Date() : nil
+        }
+        _ = save(updated)
+    }
+    func toggleSeries(_ plan: Plan) {
+        guard var updated = plans.first(where:{$0.id == plan.id}), updated.activeRepeat != nil else {return}
+        updated.completed.toggle(); updated.completedAt = updated.completed ? Date() : nil
         _ = save(updated)
     }
     func delete(_ plan: Plan) {
@@ -174,7 +189,7 @@ final class PlanStore: ObservableObject {
     func duplicate(_ plan: Plan) -> Plan? {
         var copy = plan
         copy.id = UUID().uuidString; copy.title += "（副本）"; copy.reminderID = nil
-        copy.completed = false; copy.completedAt = nil; copy.created = Date(); copy.order = Date().timeIntervalSince1970
+        copy.completed = false; copy.completedAt = nil; copy.occurrenceDate = nil; copy.repetition?.completedDays = []; copy.created = Date(); copy.order = Date().timeIntervalSince1970
         guard save(copy) else {return nil}
         return plans.first {$0.id == copy.id}
     }
@@ -201,7 +216,7 @@ final class PlanStore: ObservableObject {
         } catch { events.reset(); fail(error) }
     }
     func items(level: PlanLevel?, today: Bool, query: String, completed: Bool) -> [Plan] {
-        plans.filter { plan in
+        plans.map { today ? $0.occurrence(on:Date()) : $0 }.filter { plan in
             (level == nil || plan.level == level) && (!today || plan.isToday()) && (completed || !plan.completed) && (query.isEmpty || (plan.title + " " + plan.notes).localizedCaseInsensitiveContains(query))
         }.sorted {
             if $0.completed != $1.completed { return !$0.completed }
@@ -213,6 +228,16 @@ final class PlanStore: ObservableObject {
 
     private func writeRemote(_ plan: inout Plan,commit: Bool = true) throws {
         guard EKEventStore.authorizationStatus(for:.reminder) == .fullAccess else { throw issue("请在系统设置 → 隐私与安全性 → 提醒事项中允许「规划」访问。") }
+        if plan.level == .week && calendars[plan.level.rawValue] == nil {
+            let available = events.calendars(for:.reminder)
+            if let existing = available.first(where:{$0.title == plan.level.listTitle && $0.allowsContentModifications}) {calendars[plan.level.rawValue] = existing.calendarIdentifier}
+            else {
+                guard let source = events.defaultCalendarForNewReminders()?.source ?? events.sources.first(where:{$0.sourceType == .local || $0.sourceType == .calDAV}) else {throw issue("没有可用的提醒事项账户，请修复连接。")}
+                let calendar = EKCalendar(for:.reminder,eventStore:events)
+                calendar.title = plan.level.listTitle; calendar.source = source; calendar.cgColor = NSColor(plan.level.color).cgColor
+                try events.saveCalendar(calendar,commit:true); calendars[plan.level.rawValue] = calendar.calendarIdentifier
+            }
+        }
         guard let cid = calendars[plan.level.rawValue], let calendar = events.calendar(withIdentifier:cid), calendar.allowsContentModifications else { throw issue("\(plan.level.listTitle) 列表不可写或已被移除。请在「小组件」中点「修复连接」。") }
         let reminder = plan.reminderID.flatMap { events.calendarItem(withIdentifier:$0) as? EKReminder } ?? EKReminder(eventStore:events)
         reminder.calendar = calendar; reminder.title = plan.title; reminder.notes = plan.notes.isEmpty ? nil : plan.notes
@@ -249,7 +274,7 @@ final class PlanStore: ObservableObject {
             try events.commit()
             plans = migrated; connected = true; pending.removeAll(); deleted.removeAll(); revision += 1; try persist()
             await refresh()
-            notice = "连接成功。四个计划列表已准备好，可添加提醒事项小组件；原有列表名称会保留。"
+            notice = "连接成功。五个计划列表已准备好，可添加提醒事项小组件；原有列表名称会保留。"
         } catch { events.reset(); fail(error) }
     }
     func disconnect() {
@@ -281,7 +306,7 @@ final class PlanStore: ObservableObject {
             var plan = byRemote[reminder.calendarItemIdentifier] ?? Plan(title:reminder.title ?? "未命名计划",level:level)
             plan.reminderID = reminder.calendarItemIdentifier; plan.level = level; plan.title = reminder.title ?? "未命名计划"
             plan.notes = reminder.notes ?? ""; plan.important = reminder.priority > 0 && reminder.priority <= 4
-            plan.completed = reminder.isCompleted; plan.completedAt = reminder.completionDate
+            if plan.activeRepeat == nil {plan.completed = reminder.isCompleted; plan.completedAt = reminder.completionDate}
             plan.applyReminderDate(reminder.dueDateComponents)
             result.append(plan)
         }

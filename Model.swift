@@ -2,20 +2,22 @@ import Foundation
 import SwiftUI
 
 enum PlanLevel: String, CaseIterable, Codable, Identifiable {
-    case long, short, month, day
+    case long, short, month, week, day
     var id: String { rawValue }
     var title: String {
-        switch self { case .long: return "大周期计划"; case .short: return "小周期计划"; case .month: return "月计划"; case .day: return "日计划" }
+        switch self { case .long: return "大周期计划"; case .short: return "小周期计划"; case .month: return "月计划"; case .week: return "周计划"; case .day: return "日计划" }
     }
     var subtitle: String {
-        switch self { case .long: return "半年 · 一年 · 更远"; case .short: return "一周 · 几周 · 一个阶段"; case .month: return "这个月，向前一步"; case .day: return "把今天过得有条理" }
+        switch self { case .long: return "半年 · 一年 · 更远"; case .short: return "一周 · 几周 · 一个阶段"; case .month: return "这个月，向前一步"; case .week: return "每周的安排与固定课程"; case .day: return "把今天过得有条理" }
     }
     var symbol: String {
-        switch self { case .long: return "mountain.2"; case .short: return "flag"; case .month: return "calendar"; case .day: return "sun.max" }
+        switch self { case .long: return "mountain.2"; case .short: return "flag"; case .month: return "calendar"; case .week: return "calendar.badge.clock"; case .day: return "sun.max" }
     }
     var color: Color {
-        switch self { case .long: return Color(red:0.42, green:0.48, blue:0.64); case .short: return Color(red:0.49, green:0.55, blue:0.43); case .month: return Color(red:0.69, green:0.51, blue:0.35); case .day: return Color(red:0.33, green:0.54, blue:0.49) }
+        switch self { case .long: return Color(red:0.42, green:0.48, blue:0.64); case .short: return Color(red:0.49, green:0.55, blue:0.43); case .month: return Color(red:0.69, green:0.51, blue:0.35); case .week: return Color(red:0.48, green:0.43, blue:0.64); case .day: return Color(red:0.33, green:0.54, blue:0.49) }
     }
+    var supportsRepeat: Bool { self == .week || self == .month }
+    var isDailySchedule: Bool { !supportsInterval }
     var supportsInterval: Bool { self == .long || self == .short }
     var listTitle: String { "规划 · \(title)" }
     var legacyListTitle: String { "留白 · \(title)" }
@@ -23,7 +25,7 @@ enum PlanLevel: String, CaseIterable, Codable, Identifiable {
     func defaultDate(now: Date = Date()) -> Date? {
         let cal = Calendar.current
         switch self {
-        case .day: return cal.startOfDay(for:now)
+        case .day, .week: return cal.startOfDay(for:now)
         case .month: return cal.date(byAdding:.day,value:-1,to:cal.dateInterval(of:.month,for:now)!.end)
         default: return nil
         }
@@ -57,6 +59,15 @@ struct PlanInterval: Codable, Equatable {
     }
 }
 
+struct PlanRepeat: Codable, Equatable {
+    enum Frequency: String, Codable { case weekly, monthly }
+    var frequency: Frequency
+    // Calendar weekday numbers: Sunday = 1, Monday = 2.
+    var weekdays: [Int] = []
+    var until: Date?
+    var completedDays: [String] = []
+}
+
 struct Plan: Identifiable, Codable, Equatable {
     var id = UUID().uuidString
     var title: String
@@ -73,27 +84,82 @@ struct Plan: Identifiable, Codable, Equatable {
     var parentID: String?
     var reminderID: String?
     var interval: PlanInterval?
+    var repetition: PlanRepeat?
+    // A calendar projection carries the date being checked, never persisted by PlanStore.
+    var occurrenceDate: Date?
+
+    var activeRepeat: PlanRepeat? {
+        guard let repetition, (level == .week && repetition.frequency == .weekly) || (level == .month && repetition.frequency == .monthly) else {return nil}
+        return repetition
+    }
+    var repeatValidation: String? {
+        guard let rule = activeRepeat else {return nil}
+        guard let due else {return "请先选择固定计划的开始日期。"}
+        if let until = rule.until, PlanDates.calendar.startOfDay(for:until) < PlanDates.calendar.startOfDay(for:due) {return "重复截止日期不能早于开始日期。"}
+        if rule.frequency == .weekly && (rule.weekdays.isEmpty || rule.weekdays.contains(where:{!(1...7).contains($0)})) {return "请至少选择一个重复的星期。"}
+        return nil
+    }
+    var repeatLabel: String? {
+        guard let rule = activeRepeat, let due else {return nil}
+        let value: String
+        if rule.frequency == .weekly {
+            let titles = [2:"周一",3:"周二",4:"周三",5:"周四",6:"周五",7:"周六",1:"周日"]
+            value = "每周" + [2,3,4,5,6,7,1].filter {rule.weekdays.contains($0)}.compactMap {titles[$0]?.replacingOccurrences(of:"周",with:"")}.joined(separator:"、")
+        } else {value = "每月\(PlanDates.calendar.component(.day,from:due))日"}
+        return "固定 · " + value + (startMinute == nil ? "" : " · " + timeLabel)
+    }
+    func occurrence(on date: Date) -> Plan {
+        guard let rule = activeRepeat else {return self}
+        var copy = self
+        copy.occurrenceDate = PlanDates.calendar.startOfDay(for:date)
+        copy.completed = completed || rule.completedDays.contains(PlanDates.dayKey(date))
+        return copy
+    }
+    func nextOccurrence(onOrAfter date: Date) -> Date? {
+        guard activeRepeat != nil, let due else {return nil}
+        let first = max(PlanDates.calendar.startOfDay(for:date),PlanDates.calendar.startOfDay(for:due))
+        // A weekly or monthly rule always has an occurrence within 31 days.
+        return (0...31).map {PlanDates.adding($0,to:first)}.first {occurs(on:$0)}
+    }
+
 
     var activeInterval: PlanInterval? { level.supportsInterval ? interval : nil }
     var hasCalendarDate: Bool { activeInterval.map { !$0.calendarDates.isEmpty } ?? (due != nil) }
     var scheduleLabel: String? {
         if let interval = activeInterval { return interval.label }
+        if let repeatLabel {return repeatLabel}
         return due.map { $0.formatted(.dateTime.month().day()) + (startMinute == nil ? "" : " · " + timeLabel) }
     }
-    var calendarTimeLabel: String { activeInterval != nil ? "周期计划" : timeLabel }
-    var hasValidSchedule: Bool { hasValidTime && (activeInterval?.validationMessage == nil) }
+    var calendarTimeLabel: String {
+        guard let rule = activeRepeat else {return timeLabel}
+        if rule.frequency == .weekly, let occurrenceDate {
+            let day = PlanDates.calendar.component(.weekday,from:occurrenceDate)
+            return "周" + [1:"日",2:"一",3:"二",4:"三",5:"四",6:"五",7:"六"][day]! + " " + timeLabel
+        }
+        return "每月" + (due.map {String(PlanDates.calendar.component(.day,from:$0))} ?? "") + "日 " + timeLabel
+    }
+    var hasValidSchedule: Bool { hasValidTime && (activeInterval?.validationMessage == nil) && repeatValidation == nil }
     func occurs(on date: Date) -> Bool {
         if let interval = activeInterval { return interval.occurs(on:date) }
+        if let rule = activeRepeat, let due {
+            let cal = PlanDates.calendar, day = PlanDates.calendar.startOfDay(for:date)
+            guard day >= cal.startOfDay(for:due), rule.until.map({day <= cal.startOfDay(for:$0)}) ?? true else {return false}
+            if rule.frequency == .weekly {return rule.weekdays.contains(cal.component(.weekday,from:day))}
+            let wanted = min(cal.component(.day,from:due),cal.range(of:.day,in:.month,for:day)!.count)
+            return cal.component(.day,from:day) == wanted
+        }
         return due.map { PlanDates.calendar.isDate($0,inSameDayAs:date) } == true
     }
     mutating func normalizeSchedule() {
+        if activeRepeat == nil {repetition = nil}
+        occurrenceDate = nil
         if let interval = activeInterval {
             due = interval.end.calendarDate ?? interval.start.calendarDate
             startMinute = nil; endMinute = nil
         } else { interval = nil }
     }
     mutating func reschedule(to date: Date?) {
-        guard let date else {due = nil; interval = nil; startMinute = nil; endMinute = nil; return}
+        guard let date else {due = nil; interval = nil; repetition = nil; startMinute = nil; endMinute = nil; return}
         let day = PlanDates.calendar.startOfDay(for:date)
         if var interval = activeInterval, let reference = interval.end.calendarDate ?? interval.start.calendarDate {
             let delta = PlanDates.calendar.dateComponents([.day],from:reference,to:day).day ?? 0
@@ -126,24 +192,23 @@ struct Plan: Identifiable, Codable, Equatable {
     }
     mutating func applyReminderDate(_ parts: DateComponents?) {
         // EventKit has one due date. The richer interval remains authoritative locally.
-        if activeInterval != nil {normalizeSchedule(); return}
+        if activeInterval != nil || activeRepeat != nil {normalizeSchedule(); return}
         let date = parts.flatMap { ($0.calendar ?? Calendar.current).date(from:$0) }
         let minute = parts?.hour.map { $0 * 60 + (parts?.minute ?? 0) }
         if minute != startMinute { endMinute = nil }
         due = date.map { Calendar.current.startOfDay(for:$0) }; startMinute = date == nil ? nil : minute
     }
     var overdue: Bool {
+        if activeRepeat != nil {return false}
         let deadline: Date?
         if let interval = activeInterval {deadline = interval.end.calendarDate} else {deadline = due}
         return !completed && deadline.map { PlanDates.calendar.startOfDay(for:$0) < PlanDates.calendar.startOfDay(for:Date()) } == true
     }
     func isToday(on date: Date = Date()) -> Bool {
+        guard level.isDailySchedule else {return false}
+        if activeRepeat != nil {return occurs(on:date)}
         let cal = Calendar.current
         if completed { return completedAt.map { cal.isDate($0,inSameDayAs:date) } ?? false }
-        if let interval = activeInterval {
-            if interval.occurs(on:date) {return true}
-            return interval.end.calendarDate.map {$0 < cal.startOfDay(for:date)} == true
-        }
         if let due { return cal.startOfDay(for:due) <= cal.startOfDay(for:date) }
         return level == .day
     }
@@ -165,6 +230,10 @@ enum PlanDates {
         value.timeZone = .current; value.firstWeekday = 2; value.minimumDaysInFirstWeek = 4
         return value
     }
+    static func dayKey(_ date: Date) -> String {
+        let parts = calendar.dateComponents([.year,.month,.day],from:date)
+        return String(format:"%04d-%02d-%02d",parts.year!,parts.month!,parts.day!)
+    }
     static func adding(_ days: Int, to date: Date) -> Date { calendar.date(byAdding:.day,value:days,to:date)! }
     static func week(_ date: Date) -> [Date] {
         let start = calendar.startOfDay(for:date)
@@ -179,7 +248,7 @@ enum PlanDates {
         return (0..<((count+offset+6)/7*7)).map { adding($0,to:start) }
     }
     static func items(_ plans: [Plan], on date: Date, query: String = "", completed: Bool = false) -> [Plan] {
-        plans.filter { p in
+        plans.filter { $0.level.isDailySchedule }.map {$0.occurrence(on:date)}.filter { p in
             p.occurs(on:date) && (completed || !p.completed) &&
             (query.isEmpty || (p.title + " " + p.notes).localizedCaseInsensitiveContains(query))
         }.sorted {

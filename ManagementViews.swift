@@ -42,9 +42,9 @@ struct PlanManagement: View {
             guard status == .all || (status == .done ? p.completed : !p.completed) else {return false}
             switch dateFilter {
             case .all: return true
-            case .today: return p.occurs(on:Date())
-            case .week: return PlanDates.week(Date()).contains {p.occurs(on:$0)}
-            case .overdue: return p.overdue
+            case .today: return p.level.isDailySchedule && p.occurs(on:Date())
+            case .week: return p.level.isDailySchedule && PlanDates.week(Date()).contains {p.occurs(on:$0)}
+            case .overdue: return p.level.isDailySchedule && p.overdue
             case .undated: return !p.hasCalendarDate
             }
         }
@@ -212,10 +212,10 @@ struct PlanManagement: View {
                     .frame(width:32).frame(minHeight:60).contentShape(Rectangle())
             }.buttonStyle(.plain).help("选择这条计划以批量处理").accessibilityLabel("选择：" + p.title)
                 .accessibilityValue(checked.contains(p.id) ? "已选择" : "未选择")
-            Button {if !hasChanges {store.toggle(p)}} label:{
+            Button {if !hasChanges {if p.activeRepeat != nil {store.toggleSeries(p)} else {store.toggle(p)}}} label:{
                 Image(systemName:p.completed ? "checkmark.circle.fill" : "circle").font(.system(size:17)).foregroundStyle(p.level.color)
                     .frame(width:32).frame(minHeight:60).contentShape(Rectangle())
-            }.buttonStyle(.plain).disabled(hasChanges).help(p.completed ? "设为未完成" : "标记完成")
+            }.buttonStyle(.plain).disabled(hasChanges).help(p.activeRepeat != nil ? (p.completed ? "恢复整组固定计划" : "结束整组固定计划；当次完成请在图表中勾选") : (p.completed ? "设为未完成" : "标记完成"))
                 .accessibilityLabel(p.completed ? "重新打开：" + p.title : "完成：" + p.title)
             Button {choose(p)} label:{
                 VStack(alignment:.leading,spacing:6) {
@@ -355,7 +355,7 @@ private struct PlanDetailForm: View {
             fieldLabel("详细内容与备注")
             TextEditor(text:$plan.notes).font(.system(size:12)).scrollContentBackground(.hidden).frame(minHeight:115).padding(8)
                 .background(Palette.background,in:RoundedRectangle(cornerRadius:8))
-            Toggle("已完成",isOn:Binding(get:{plan.completed},set:{plan.completed = $0; plan.completedAt = $0 ? Date() : nil})).toggleStyle(.checkbox)
+            Toggle(plan.activeRepeat != nil ? "整组固定计划已结束" : "已完成",isOn:Binding(get:{plan.completed},set:{plan.completed = $0; plan.completedAt = $0 ? Date() : nil})).toggleStyle(.checkbox)
             Divider()
             Picker("所属周期",selection:$plan.level) {ForEach(PlanLevel.allCases) {Text($0.title).tag($0)}}
                 .onChange(of:plan.level) {_,new in

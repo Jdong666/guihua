@@ -52,13 +52,13 @@ struct PlannerCalendar: View {
             navigation
             if scope == .week {weekGrid} else {monthGrid}
             HStack(spacing:14) {
-                ForEach(PlanLevel.allCases) {level in
+                ForEach(PlanLevel.allCases.filter(\.isDailySchedule)) {level in
                     HStack(spacing:4) {Circle().fill(level.color).frame(width:5,height:5); Text(level.title)}
                 }
                 Spacer()
                 Toggle("显示已完成",isOn:$showCompleted).toggleStyle(.checkbox)
             }.font(.system(size:10)).foregroundStyle(Palette.secondary)
-            let undated = store.plans.filter {!$0.completed && !$0.hasCalendarDate}.count
+            let undated = store.plans.filter {!$0.completed && $0.level.isDailySchedule && !$0.hasCalendarDate}.count
             Text("按计划日期排列 · 全天事项在前，具体时间在后" + (undated > 0 ? " · 另有 \(undated) 项未设日期，可在「全部计划」中安排。" : " · 点击日期添加，点击事项编辑。"))
                 .font(.system(size:10)).foregroundStyle(Palette.secondary).lineSpacing(4)
         }
@@ -191,7 +191,8 @@ struct PlannerCalendar: View {
             .background(compact ? .clear : plan.level.color.opacity(0.045),in:RoundedRectangle(cornerRadius:7))
             .opacity(plan.completed ? 0.65 : 1)
     }
-    private func openEditor(_ plan: Plan) {
+    private func openEditor(_ occurrence: Plan) {
+        let plan = store.plans.first(where:{$0.id == occurrence.id}) ?? occurrence
         if selectedDay != nil {
             selectedDay = nil
             DispatchQueue.main.asyncAfter(deadline:.now()+0.25) {edit(plan)}

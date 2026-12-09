@@ -150,7 +150,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc func widgets() {showPanel(); NotificationCenter.default.post(name:.liubaiWidgets,object:nil)}
     @objc func undoPlan() {if let responder = NSApp.keyWindow?.firstResponder as? NSTextView, responder.isEditable {responder.undoManager?.undo()} else {store.undo()}}
     @objc func snapAction() {snap(); showPanel()}
-    @objc func about() {NSApp.orderFrontStandardAboutPanel(options:[.applicationName:"规划",.applicationVersion:"1.4",.credits:NSAttributedString(string:"让每一步，都有方向。\n四级计划 · 本地保存 · 系统提醒事项小组件")])}
+    @objc func about() {NSApp.orderFrontStandardAboutPanel(options:[.applicationName:"规划",.applicationVersion:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.6",.credits:NSAttributedString(string:"让每一步，都有方向。\n五类计划 · 本地保存 · 系统提醒事项小组件")])}
     func setMode(_ mode: String) {
         self.mode = mode
         panel.level = mode == "pin" ? .floating : mode == "desktop" ? NSWindow.Level(rawValue:Int(CGWindowLevelForKey(.desktopIconWindow))+1) : .normal
@@ -255,7 +255,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         try check(decodedInterval == mixed,"mixed interval persistence roundtrip")
         let oldPlanJSON = Data("{\"id\":\"legacy\",\"title\":\"old\",\"level\":\"day\",\"notes\":\"\",\"important\":false,\"completed\":false,\"created\":0,\"order\":0}".utf8)
         let noIntervalLegacy = try JSONDecoder().decode(Plan.self,from:oldPlanJSON)
-        try check(noIntervalLegacy.interval == nil,"legacy plan decodes without interval")
+        try check(noIntervalLegacy.interval == nil && noIntervalLegacy.repetition == nil && noIntervalLegacy.occurrenceDate == nil,"legacy plan decodes without new optional fields")
         let yesterday = Calendar.current.date(byAdding:.day,value:-1,to:Date())!
         var old = Plan(title:"old completed daily",level:.day); old.completed = true; old.completedAt = yesterday
         try check(!old.isToday(),"old completions excluded")
@@ -291,7 +291,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         var timed = Plan(title:"时间计划",level:.day,due:slot,startMinute:9*60,endMinute:10*60)
         var late = Plan(title:"下午",level:.month,due:slot,startMinute:15*60)
         late.important = true
-        let allDay = Plan(title:"全天",level:.short,due:slot)
+        let allDay = Plan(title:"全天",level:.week,due:slot)
         var finished = Plan(title:"完成",level:.day,due:slot); finished.completed = true
         let tomorrow = Plan(title:"明天",level:.day,due:PlanDates.adding(1,to:slot))
         let arranged = PlanDates.items([late,timed,allDay,finished,tomorrow,noDate],on:slot)

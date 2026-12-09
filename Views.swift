@@ -48,7 +48,7 @@ struct MainView: View {
                     if scope.isCalendar {
                         PlannerCalendar(store:store,scope:scope,query:query,showCompleted:$showCompleted,viewportHeight:geometry.size.height - 78 - (showSearch ? 50 : 0),
                             edit:{route = SheetRoute(plan:$0,level:$0.level)},
-                            add:{route = SheetRoute(date:$0)})
+                            add:{route = SheetRoute(level:scope == .week ? .week : .month,date:$0)})
                     } else if scope == .today { todayContent } else { overviewContent }
                     if !scope.isCalendar && !store.plans.isEmpty {
                         HStack(spacing:6) {
@@ -137,7 +137,7 @@ struct MainView: View {
                     .font(.system(size:21,weight:.medium,design:.serif)).tracking(0.2)
             }
             Spacer(minLength:8)
-            let items = store.plans.filter {$0.isToday()}
+            let items = store.plans.map {$0.occurrence(on:Date())}.filter {$0.isToday()}
             let done = items.filter(\.completed).count
             ZStack {
                 Circle().stroke(Palette.line,lineWidth:3)
@@ -196,7 +196,7 @@ struct MainView: View {
         return VStack(alignment:.leading,spacing:12) {
             HStack {Text("今日清单").font(.system(size:12,weight:.semibold)); Spacer(); Text("\(items.filter{!$0.completed}.count) 件待办").font(.system(size:10)).foregroundStyle(Palette.secondary)}
             if items.isEmpty {
-                VStack(spacing:12) {Image(systemName:"sun.haze").font(.system(size:34,weight:.ultraLight)).foregroundStyle(Palette.accent); Text(query.isEmpty ? "给今天留一点空间" : "没有找到相关计划").font(.system(size:14,design:.serif)); Text(query.isEmpty ? "添加日计划，或给其他计划设置到期日。" : "试试其他关键词。").font(.system(size:10)).foregroundStyle(Palette.secondary); Button("＋  写下今天的第一件事") {route = SheetRoute()}.buttonStyle(.plain).font(.system(size:11)).foregroundStyle(Palette.accent).padding(.top,6)}.frame(maxWidth:.infinity).padding(.vertical,40)
+                VStack(spacing:12) {Image(systemName:"sun.haze").font(.system(size:34,weight:.ultraLight)).foregroundStyle(Palette.accent); Text(query.isEmpty ? "给今天留一点空间" : "没有找到相关计划").font(.system(size:14,design:.serif)); Text(query.isEmpty ? "添加日计划、周计划或月计划；固定课程会按日期自动出现。" : "试试其他关键词。").font(.system(size:10)).foregroundStyle(Palette.secondary); Button("＋  写下今天的第一件事") {route = SheetRoute()}.buttonStyle(.plain).font(.system(size:11)).foregroundStyle(Palette.accent).padding(.top,6)}.frame(maxWidth:.infinity).padding(.vertical,40)
             } else {
                 VStack(spacing:0) {ForEach(items) {plan in taskRow(plan,showLevel:true)}}.padding(13).background(Palette.card,in:RoundedRectangle(cornerRadius:14))
             }
@@ -204,9 +204,13 @@ struct MainView: View {
     }
     private func taskRow(_ plan: Plan,showLevel: Bool = false) -> some View {
         HStack(alignment:.top,spacing:9) {
-            Button {store.toggle(plan)} label:{
-                ZStack {Circle().stroke(plan.completed ? plan.level.color : Palette.line.opacity(1.7),lineWidth:1.2); if plan.completed {Circle().fill(plan.level.color); Image(systemName:"checkmark").font(.system(size:8,weight:.bold)).foregroundStyle(.white)}}.frame(width:15,height:15).frame(width:30,height:30).contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityLabel(plan.completed ? "重新打开：\(plan.title)" : "完成：\(plan.title)")
+            Button {
+                if plan.activeRepeat != nil && plan.occurrenceDate == nil {route = SheetRoute(plan:plan,level:plan.level)}
+                else {store.toggle(plan)}
+            } label:{
+                ZStack {if plan.activeRepeat != nil && plan.occurrenceDate == nil {Image(systemName:"repeat").foregroundStyle(plan.level.color)} else {Circle().stroke(plan.completed ? plan.level.color : Palette.line.opacity(1.7),lineWidth:1.2); if plan.completed {Circle().fill(plan.level.color); Image(systemName:"checkmark").font(.system(size:8,weight:.bold)).foregroundStyle(.white)}}}.frame(width:15,height:15).frame(width:30,height:30).contentShape(Rectangle())
+            }.buttonStyle(.plain).help(plan.activeRepeat != nil && plan.occurrenceDate == nil ? "编辑固定计划；在日、周、月图表中勾选当次安排" : "勾选当次安排")
+                .accessibilityLabel(plan.activeRepeat != nil && plan.occurrenceDate == nil ? "编辑固定计划：" + plan.title : plan.completed ? "重新打开：\(plan.title)" : "完成：\(plan.title)")
             VStack(alignment:.leading,spacing:5) {
                 HStack(alignment:.firstTextBaseline,spacing:5) {
                     Text(plan.title).font(.system(size:12)).lineSpacing(3).strikethrough(plan.completed).foregroundStyle(plan.completed ? Palette.secondary : Palette.ink).fixedSize(horizontal:false,vertical:true)
@@ -219,11 +223,13 @@ struct MainView: View {
                         if let parentID = plan.parentID, let parent = store.plans.first(where:{$0.id == parentID}) {Image(systemName:"arrow.turn.up.right").font(.system(size:8)); Text(parent.title).lineLimit(1)}
                     }.font(.system(size:9)).foregroundStyle(Palette.secondary)
                 }
-            }.padding(.vertical,7).frame(maxWidth:.infinity,minHeight:36,alignment:.leading).contentShape(Rectangle()).onTapGesture {route = SheetRoute(plan:plan,level:plan.level)}
+            }.padding(.vertical,7).frame(maxWidth:.infinity,minHeight:36,alignment:.leading).contentShape(Rectangle()).onTapGesture {route = SheetRoute(plan:store.plans.first(where:{$0.id == plan.id}) ?? plan,level:plan.level)}
         }.padding(.vertical,7)
         .contextMenu {
-            Button("编辑计划") {route = SheetRoute(plan:plan,level:plan.level)}
-            Button(plan.completed ? "设为未完成" : "标记完成") {store.toggle(plan)}
+            Button("编辑计划") {route = SheetRoute(plan:store.plans.first(where:{$0.id == plan.id}) ?? plan,level:plan.level)}
+            Button(plan.activeRepeat != nil && plan.occurrenceDate == nil ? (plan.completed ? "恢复整组固定计划" : "结束整组固定计划") : (plan.completed ? "设为未完成" : "标记完成")) {
+                if plan.activeRepeat != nil && plan.occurrenceDate == nil {store.toggleSeries(plan)} else {store.toggle(plan)}
+            }
             Button(plan.important ? "取消重点" : "设为重点") {var p = plan; p.important.toggle(); _ = store.save(p)}
             Menu("移到…") {ForEach(PlanLevel.allCases) {level in Button(level.title) {store.move(plan,to:level)}.disabled(plan.level == level)}}
             Divider()
@@ -257,7 +263,7 @@ struct PlanEditor: View {
     var body: some View {
         VStack(spacing:0) {
             HStack {
-                Text(original == nil ? "写下一件想做的事" : "编辑计划").font(.system(size:19,weight:.medium,design:.serif))
+                Text(original == nil ? "写下一件想做的事" : original?.activeRepeat != nil ? "编辑整组固定计划" : "编辑计划").font(.system(size:19,weight:.medium,design:.serif))
                 Spacer()
                 Button {dismiss()} label:{Image(systemName:"xmark").frame(width:30,height:30).contentShape(Rectangle())}.buttonStyle(.plain).help("关闭编辑")
             }.padding(.horizontal,24).padding(.top,20).padding(.bottom,12)
@@ -312,11 +318,11 @@ struct WidgetHelp: View {
                 step("1","连接提醒事项","首次连接时，允许「规划」访问提醒事项。")
                 step("2","添加小组件","右键桌面空白处 → 编辑小组件 → 提醒事项。")
                 step("3","选择计划列表","添加小组件后，右键 → 编辑小组件 → 选择「规划 · 日计划」等列表；已有的「留白」列表也可继续使用。")
-                step("4","摆在桌面左侧","按需添加四个列表；小组件的外观由 macOS 提供。")
+                step("4","摆在桌面左侧","按需添加五个列表；小组件的外观由 macOS 提供。")
             }.padding(16).background(Palette.card,in:RoundedRectangle(cornerRadius:13))
-            Text("大周期 / 小周期由你按项目划分，月计划按月份设到期日。「今天」包含已到期与逾期事项。关联目标保存在本机，小组件中显示事项内容与完成状态。").font(.system(size:10)).foregroundStyle(Palette.secondary).lineSpacing(4)
+            Text("大周期 / 小周期单独管理目标。周计划和月计划可设置固定重复，在应用的日、周、月图表中自动显示；系统提醒事项小组件展示单条计划，不展开固定课表。").font(.system(size:10)).foregroundStyle(Palette.secondary).lineSpacing(4)
             if store.connected {
-                HStack {Label("已连接，四个列表已就绪",systemImage:"checkmark.circle.fill").font(.system(size:11)).foregroundStyle(Palette.accent); Spacer(); Button("刷新") {Task {await store.refresh()}}}
+                HStack {Label("已连接，计划列表已就绪",systemImage:"checkmark.circle.fill").font(.system(size:11)).foregroundStyle(Palette.accent); Spacer(); Button("刷新") {Task {await store.refresh()}}}
                 HStack {Button("打开提醒事项") {NSWorkspace.shared.open(URL(fileURLWithPath:"/System/Applications/Reminders.app"))}; Button("修复连接") {Task {await store.connect()}}; Spacer(); Button("断开") {showDisconnect = true}.foregroundStyle(Palette.secondary)}.font(.system(size:11))
             } else {
                 Button {Task {await store.connect()}} label:{Text("连接提醒事项，启用小组件").frame(maxWidth:.infinity).padding(.vertical,5)}.buttonStyle(.borderedProminent).tint(Palette.accent)

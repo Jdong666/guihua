@@ -124,7 +124,7 @@ struct DesktopChartView: View {
                     if kind == .day {dayContent.padding(16)}
                     else {
                         PlannerCalendar(store:store,scope:kind.scope,query:"",showCompleted:$showCompleted,viewportHeight:geometry.size.height-36,
-                            edit:{route = SheetRoute(plan:$0,level:$0.level)},add:{route = SheetRoute(date:$0)})
+                            edit:{route = SheetRoute(plan:$0,level:$0.level)},add:{route = SheetRoute(level:kind == .week ? .week : .month,date:$0)})
                             .padding(16)
                     }
                 }
@@ -153,7 +153,7 @@ struct DesktopChartView: View {
                 .font(.system(size:10)).foregroundStyle(Palette.secondary)
             ProgressView(value:all.isEmpty ? 0 : Double(completed)/Double(all.count)).tint(Palette.accent)
             if dayPlans.isEmpty {
-                Button {route = SheetRoute(date:day)} label:{
+                Button {route = SheetRoute(level:kind == .week ? .week : kind == .month ? .month : .day,date:day)} label:{
                     VStack(spacing:12) {Image(systemName:"plus.circle").font(.system(size:24)); Text("添加这一天的计划")}
                         .foregroundStyle(Palette.secondary).frame(maxWidth:.infinity,minHeight:150).contentShape(Rectangle())
                 }.buttonStyle(.plain)
@@ -162,7 +162,7 @@ struct DesktopChartView: View {
                 HStack(alignment:.top,spacing:5) {
                     Button {store.toggle(plan)} label:{Image(systemName:plan.completed ? "checkmark.circle.fill" : "circle").font(.system(size:17)).foregroundStyle(plan.level.color).frame(width:32,height:38).contentShape(Rectangle())}
                         .buttonStyle(.plain).accessibilityLabel((plan.completed ? "重新打开：" : "完成：") + plan.title)
-                    Button {route = SheetRoute(plan:plan,level:plan.level)} label:{
+                    Button {route = SheetRoute(plan:store.plans.first(where:{$0.id == plan.id}) ?? plan,level:plan.level)} label:{
                         VStack(alignment:.leading,spacing:7) {
                             HStack {Text(plan.calendarTimeLabel).foregroundStyle(plan.level.color); Spacer(); Text(plan.level.title).foregroundStyle(Palette.secondary)}.font(.system(size:10))
                             Text(plan.title).font(.system(size:13,weight:.medium)).strikethrough(plan.completed).multilineTextAlignment(.leading)
@@ -171,7 +171,7 @@ struct DesktopChartView: View {
                     }.buttonStyle(.plain).accessibilityLabel("编辑：" + plan.title)
                 }.padding(.horizontal,8).background(Palette.card,in:RoundedRectangle(cornerRadius:9))
             }
-            Text("设置了日期的各周期计划都会显示在对应当天。").font(.system(size:10)).foregroundStyle(Palette.secondary)
+            Text("显示日、周、月的具体安排；固定计划每次单独勾选完成。").font(.system(size:10)).foregroundStyle(Palette.secondary)
         }
     }
     private func shiftDay(_ step: Int) {day = PlanDates.adding(step,to:day); followToday = false}
