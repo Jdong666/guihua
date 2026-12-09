@@ -1,0 +1,13 @@
+# Local build outputs and generated icon sizes
+/build/
+/AppIcon.iconset/
+.DS_Store
+*.dSYM/
+
+# Personal data and local credentials
+plans*.json
+*.recovery-*.json
+.env
+.env.*
+*.p12
+*.mobileprovision
